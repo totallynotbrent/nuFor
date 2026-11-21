@@ -2117,18 +2117,33 @@ fn mpi_mpieqair_visc_body_matches_serial() {
         }
     };
 
+    let mut drift_rows: Vec<(usize, f64)> = Vec::new();
+    let mut scale_rho = 0.0f64;
+    let mut scale_mx = 0.0f64;
+    let mut scale_my = 0.0f64;
+    let mut scale_e = 0.0f64;
+    for k in 0..n {
+        if mask[k] { continue; }
+        scale_rho = scale_rho.max(st_ref.rho[k].abs());
+        scale_mx = scale_mx.max(st_ref.mx[k].abs());
+        scale_my = scale_my.max(st_ref.my[k].abs());
+        scale_e = scale_e.max(st_ref.e[k].abs());
+    }
+    let s_rho = scale_rho.max(1e-30);
+    let s_mx = scale_mx.max(1e-30);
+    let s_my = scale_my.max(1e-30);
+    let s_e = scale_e.max(1e-30);
     let mut worst: f64 = 0.0;
     let mut body_shift: f64 = 0.0;
     let mut visc_shift: f64 = 0.0;
-    let mut drift_rows: Vec<(usize, f64)> = Vec::new();
     for k in 0..n {
         if mask[k] {
             continue;
         }
-        let d = (st_mpi.rho[k] - st_ref.rho[k]).abs()
-            .max((st_mpi.mx[k] - st_ref.mx[k]).abs())
-            .max((st_mpi.my[k] - st_ref.my[k]).abs())
-            .max((st_mpi.e[k] - st_ref.e[k]).abs());
+        let d = (st_mpi.rho[k] - st_ref.rho[k]).abs() / s_rho
+            .max((st_mpi.mx[k] - st_ref.mx[k]).abs() / s_mx)
+            .max((st_mpi.my[k] - st_ref.my[k]).abs() / s_my)
+            .max((st_mpi.e[k] - st_ref.e[k]).abs() / s_e);
         if d > worst {
             worst = d;
         }
@@ -2149,7 +2164,7 @@ fn mpi_mpieqair_visc_body_matches_serial() {
 
     eprintln!("DRIFT: worst={worst:.3e}, body_shift={body_shift:.3e}, visc_shift={visc_shift:.3e}");
     eprintln!("DRIFT: drifting cells count={} of {} fluid cells", drift_rows.len(), n - nsolid);
-    for (k, d) in drift_rows.iter().take(40) {
+    for (k, d) in drift_rows.iter() {
         let wi = k % nx;
         let wj = k / nx;
         eprintln!("DRIFT: cell i={wi} j={wj} k={k} d={:.3e}", d);

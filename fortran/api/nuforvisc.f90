@@ -321,12 +321,12 @@ contains
           south = (j > 1) .and. solid_mask(i,j-1)
           north = (j < ny_) .and. solid_mask(i,j+1)
           if (west .or. east) then
-            if (west .and. .not. east .and. (i > 3)) then
+            if (west .and. .not. east .and. (i <= nx_l+1)) then
               ! wall on west, sample to the right — i+2 local fluid
               gu(1,i,j) = (-3.0_DP*u(i,j) + 4.0_DP*u(i+1,j) - u(i+2,j)) / (2.0_DP*dx)
               gu(3,i,j) = (-3.0_DP*v(i,j) + 4.0_DP*v(i+1,j) - v(i+2,j)) / (2.0_DP*dx)
               gu(5,i,j) = (-3.0_DP*tt(i,j) + 4.0_DP*tt(i+1,j) - tt(i+2,j)) / (2.0_DP*dx)
-            else if (east .and. .not. west .and. (i >= 5)) then
+            else if (east .and. .not. west .and. (i >= 4)) then
               ! wall on east, sample to the left — i-2 local fluid
               gu(1,i,j) = (3.0_DP*u(i,j) - 4.0_DP*u(i-1,j) + u(i-2,j)) / (2.0_DP*dx)
               gu(3,i,j) = (3.0_DP*v(i,j) - 4.0_DP*v(i-1,j) + v(i-2,j)) / (2.0_DP*dx)
@@ -356,7 +356,6 @@ contains
         end if
       end do
     end do
-
     ! x-face fluxes: face k sits between padded cols k+1 | k+2. rust
     ! faces f=1..nx-1 map to interior-interior pairs; at np>1 the slab
     ! seam faces (k=1 west, k=nx_l+1 east) are true interior faces of

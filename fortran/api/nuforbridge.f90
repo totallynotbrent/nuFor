@@ -402,36 +402,18 @@ contains
                           bc_w, bc_e, bc_s, bc_n, bc_vals, sl, &
                           r1, m1, my1, e1, dt1, 1)
     call halo_exchange_cons(r1, m1, my1, e1, nx_l, ny_)
-    call reseed_edge_ghosts(r1, nx_l, ny_)
-    call reseed_edge_ghosts(m1, nx_l, ny_)
-    call reseed_edge_ghosts(my1, nx_l, ny_)
-    call reseed_edge_ghosts(e1, nx_l, ny_)
     call viscous_add_slab2(r1, m1, my1, e1, nx_l, ny_, dx, dy, dt1, &
                            mu_c, mu_c, .false., mu0, t0_ref, s_par, &
                            pr, pr, tw, gamma, r_gas, bc_s, bc_n, &
                            g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
                            sl, g_decomp%nranks)
-    ! refresh again so stage-2's euler sees the post-viscous neighbors
-    ! at slab seams (serial reads the full post-viscous state), then
-    ! re-seed the domain-edge ghosts from the stage-1 edge cells (the
-    ! euler stage copies its input ghosts through, so without this the
-    ! stage-2 sweeps would read the entry state at the edges).
     call halo_exchange_cons(r1, m1, my1, e1, nx_l, ny_)
-    call reseed_edge_ghosts(r1, nx_l, ny_)
-    call reseed_edge_ghosts(m1, nx_l, ny_)
-    call reseed_edge_ghosts(my1, nx_l, ny_)
-    call reseed_edge_ghosts(e1, nx_l, ny_)
-
     ! stage 2: euler + viscous from the stage-1 state
     call euler2d_step_rk2(r1, m1, my1, e1, nx_l, ny_, &
                           dx, dy, gamma, cfl, dt_cap_v, g_decomp, &
                           bc_w, bc_e, bc_s, bc_n, bc_vals, sl, &
                           r2, m2, my2_, e2_, dt2, 1)
     call halo_exchange_cons(r2, m2, my2_, e2_, nx_l, ny_)
-    call reseed_edge_ghosts(r2, nx_l, ny_)
-    call reseed_edge_ghosts(m2, nx_l, ny_)
-    call reseed_edge_ghosts(my2_, nx_l, ny_)
-    call reseed_edge_ghosts(e2_, nx_l, ny_)
     call viscous_add_slab2(r2, m2, my2_, e2_, nx_l, ny_, dx, dy, dt2, &
                            mu_c, mu_c, .false., mu0, t0_ref, s_par, &
                            pr, pr, tw, gamma, r_gas, bc_s, bc_n, &
@@ -551,6 +533,7 @@ contains
     call reseed_edge_ghosts(my1, nx_l, ny_)
     call reseed_edge_ghosts(e1, nx_l, ny_)
     call eddy_mu_t_slab(ntin, r1, mu0, nx_l, ny_, mu_t1)
+    call halo_exchange_plane(mu_c, nx_l, ny_)
     call viscous_add_slab2(r1, m1, my1, e1, nx_l, ny_, dx, dy, dt1, &
                            mu_c, mu_t1, .true., mu0, t0_ref, s_par, &
                            pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
@@ -589,6 +572,7 @@ contains
     ! runs AFTER the stage-2 euler mutated s1, so the rho field is the
     ! post-euler r2 and the nu_tilde field is the stage-1 transported nt1.
     call eddy_mu_t_slab(nt1, r2, mu0, nx_l, ny_, mu_t2)
+    call halo_exchange_plane(mu_c, nx_l, ny_)
     call viscous_add_slab2(r2, m2, my2_, e2_, nx_l, ny_, dx, dy, dt2, &
                            mu_c, mu_t2, .true., mu0, t0_ref, s_par, &
                            pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
