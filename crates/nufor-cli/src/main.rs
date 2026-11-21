@@ -4057,11 +4057,11 @@ fn write_run_log_2d(
 /// coupled to the transported nu_tilde, advancing both per heun stage.
 fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
     let model = nufor_core::model_from_config(cfg);
-    // the fortran mpi rans lane covers the eqair closure without a body
-    // (masked bodies stay serial: the fortran kernel wall-treats domain
-    // faces only). run_case_2d builds the same turb state from the case
-    // config and routes it through march_rans2d_mpi under mpirun.
-    if mpi_launched() && matches!(model, ThermoModel::EqAir { .. }) && cfg.body.is_none() {
+    // the fortran mpi rans lane covers the eqair closure, body-free or
+    // bodied. run_case_2d builds the turb state and solid mask from the
+    // case config and routes it through march_rans2d_mpi under mpirun;
+    // the body band is wall-treated at every rank count via solid_mask.
+    if mpi_launched() && matches!(model, ThermoModel::EqAir { .. }) {
         return run_case_2d(cfg, path);
     }
     let g = match build_2d_mesh_in(&cfg.mesh, Some(&case_dir(path))) {
