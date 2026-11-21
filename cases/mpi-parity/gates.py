@@ -211,6 +211,7 @@ def main():
         "viscous": "mpi_np1_visc_matches_rust",
         "sa": "mpi_np1_sa_matches_rust",
         "body": "mpi_np1_matches_rust_capsule",
+        "eqair_visc_body": "mpi_mpieqair_visc_body_matches_serial",
         "gather": "mpi_gather_nf_fields_reassembles_exactly",
         SPECIES_LANE: "mpi_mpipark5_carrier_seam_and_gather",
         ADVECTIVE_SPECIES_LANE: "mpi_mpipark5_march_matches_serial",
@@ -291,6 +292,13 @@ def main():
             twot["passed"]
             and twot["measured"].get("twot_differing_entries") == 0
             and twot["measured"].get("twot_compared_entries", 0) > 0,
+        )
+        evb = results[f"eqair_visc_body_np{np_value}"]
+        check(
+            f"eqair_visc_body_stays_inside_bound_at_np{np_value}",
+            evb["passed"]
+            and float(evb["measured"].get("eqair_visc_body_worst_abs_vs_serial_one_step", 1.0))
+            < 2.0e-5,
         )
         check(
             f"twot_march_left_the_conserved_planes_alone_at_np{np_value}",

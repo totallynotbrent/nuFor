@@ -375,6 +375,7 @@ contains
       sl(nx_l+3,j) = .false.; sl(nx_l+4,j) = .false.
     end do
     call halo_exchange_cons(rin, min_, myin, ein, nx_l, ny_)
+    call halo_exchange_mask(sl, nx_l, ny_)
 
     ! the explicit viscous dt bound (serial advance2d_model_visc_rk2):
     ! dt < 0.25 min(dx,dy)^2 rho_min / (mu kappa). mu is sutherland at
@@ -382,6 +383,11 @@ contains
     ! serial lane saw. rho_min allreduced across ranks.
     call primitive_ein(rin, min_, myin, ein, nx_l, ny_, u1, v1, ein1)
     call lam_mu_slab(rin, ein1, nx_l, ny_, mu0, t0_ref, s_par, mu_c)
+    ! exchange mu on ghost columns so body-wall faces at slab seams read
+    ! fresh neighbor mu (entry-state convention, matches serial lane which
+    ! evaluates mu at step entry on all cells). without this, a fluid cell
+    ! sitting in a rank-edge ghost column reads stale pre-step mu.
+    call halo_exchange_plane(mu_c, nx_l, ny_)
     rho_min_l = minval(rin(3:nx_l+2, 1:ny_))
     call global_min(rho_min_l, rho_min_g, g_decomp)
     nu_lam_g = mu0 / max(rho_min_g, 1.0e-6_RP)
@@ -403,7 +409,8 @@ contains
     call viscous_add_slab2(r1, m1, my1, e1, nx_l, ny_, dx, dy, dt1, &
                            mu_c, mu_c, .false., mu0, t0_ref, s_par, &
                            pr, pr, tw, gamma, r_gas, bc_s, bc_n, &
-                           g_decomp%west_domain_edge, g_decomp%east_domain_edge)
+                           g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
+                           sl, g_decomp%nranks)
     ! refresh again so stage-2's euler sees the post-viscous neighbors
     ! at slab seams (serial reads the full post-viscous state), then
     ! re-seed the domain-edge ghosts from the stage-1 edge cells (the
@@ -428,7 +435,8 @@ contains
     call viscous_add_slab2(r2, m2, my2_, e2_, nx_l, ny_, dx, dy, dt2, &
                            mu_c, mu_c, .false., mu0, t0_ref, s_par, &
                            pr, pr, tw, gamma, r_gas, bc_s, bc_n, &
-                           g_decomp%west_domain_edge, g_decomp%east_domain_edge)
+                           g_decomp%west_domain_edge, g_decomp%east_domain_edge, &
+                           sl, g_decomp%nranks)
 
     ! heun average of the input and the twice-advanced state
     dt = dt1
@@ -546,7 +554,8 @@ contains
     call viscous_add_slab2(r1, m1, my1, e1, nx_l, ny_, dx, dy, dt1, &
                            mu_c, mu_t1, .true., mu0, t0_ref, s_par, &
                            pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
-                           g_decomp%west_domain_edge, g_decomp%east_domain_edge)
+                           g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
+                           sl, g_decomp%nranks)
     call halo_exchange_cons(r1, m1, my1, e1, nx_l, ny_)
     call reseed_edge_ghosts(r1, nx_l, ny_)
     call reseed_edge_ghosts(m1, nx_l, ny_)
@@ -583,7 +592,8 @@ contains
     call viscous_add_slab2(r2, m2, my2_, e2_, nx_l, ny_, dx, dy, dt2, &
                            mu_c, mu_t2, .true., mu0, t0_ref, s_par, &
                            pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
-                           g_decomp%west_domain_edge, g_decomp%east_domain_edge)
+                           g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
+                           sl, g_decomp%nranks)
     call halo_exchange_cons(r2, m2, my2_, e2_, nx_l, ny_)
     call reseed_edge_ghosts(r2, nx_l, ny_)
     call reseed_edge_ghosts(m2, nx_l, ny_)

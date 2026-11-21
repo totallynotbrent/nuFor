@@ -217,24 +217,26 @@ contains
   subroutine viscous_add_slab2(rho, mx, my, e, nx_l, ny_, dx, dy, dt, &
                                mu_cells, mu_t, has_turb, mu0, t0_ref, s_par, &
                                pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
-                               west_dom, east_dom)
-    integer, intent(in) :: nx_l, ny_
-    real(DP), intent(inout) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
-                               my(nx_l+4, ny_), e(nx_l+4, ny_)
-    real(DP), intent(in) :: dx, dy, dt
-    real(DP), intent(in) :: mu_cells(nx_l+4, ny_)
-    real(DP), intent(in) :: mu_t(nx_l+4, ny_)
-    logical, intent(in) :: has_turb
-    real(DP), intent(in) :: mu0, t0_ref, s_par, pr, pr_t, tw, gamma, r_gas
-    integer, intent(in) :: bc_s, bc_n
-    logical, intent(in) :: west_dom, east_dom
+                               west_dom, east_dom, solid_mask, nranks)
+   integer, intent(in) :: nx_l, ny_, nranks
+   real(DP), intent(inout) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
+                              my(nx_l+4, ny_), e(nx_l+4, ny_)
+   real(DP), intent(in) :: dx, dy, dt
+   real(DP), intent(in) :: mu_cells(nx_l+4, ny_)
+   real(DP), intent(in) :: mu_t(nx_l+4, ny_)
+   logical, intent(in) :: has_turb
+   real(DP), intent(in) :: mu0, t0_ref, s_par, pr, pr_t, tw, gamma, r_gas
+   integer, intent(in) :: bc_s, bc_n
+   logical, intent(in) :: west_dom, east_dom
+   logical, intent(in) :: solid_mask(nx_l+4, ny_)
     real(DP), allocatable :: u(:,:), v(:,:), tt(:,:)
     real(DP), allocatable :: u2(:,:), v2(:,:), t2(:,:)
     real(DP), allocatable :: fxv(:,:,:), fyv(:,:,:), gu(:,:,:)
     real(DP) :: ein, kap, kap_t, dtdn, q_wall
     real(DP) :: gux, guy, gvx, gvy, gtx, gty
-    real(DP) :: muf, mu_tf, divw, txx, txy, tyy, q, uf, vf
+    real(DP) :: muf, mu_tf, divw, txx, txy, tyy, q, uf, vf, dudx, dvdx, dudy, dvdy
     integer :: i, j, f, k
+    logical :: west, east, south, north
 
     if (mu0 <= 0.0_DP) return
     kap = gamma * r_gas / ((gamma - 1.0_DP) * pr)
@@ -305,6 +307,56 @@ contains
       end do
     end if
 
+    ! body-adjacent cell gradient override: a fluid cell next to a solid
+    ! cell uses a one-sided stencil along the blocked axis so the wall
+    ! flux reads a fluid-cell gradient, not the huge wall slope
+    ! (mirrors Rust viscous2d.rs:838-892). guards keep reads inside the
+    ! local slab — at np>1 ghost columns carry neighbor halo data, so
+    ! i+2 must stay <= nx_l+2 (local east edge) and i-2 >= 3 (local west edge).
+    do j = 1, ny_
+      do i = 3, nx_l+2
+        if (.not. solid_mask(i,j)) then
+          west = solid_mask(i-1,j)
+          east = solid_mask(i+1,j)
+          south = (j > 1) .and. solid_mask(i,j-1)
+          north = (j < ny_) .and. solid_mask(i,j+1)
+          if (west .or. east) then
+            if (west .and. .not. east .and. (i > 3)) then
+              ! wall on west, sample to the right — i+2 local fluid
+              gu(1,i,j) = (-3.0_DP*u(i,j) + 4.0_DP*u(i+1,j) - u(i+2,j)) / (2.0_DP*dx)
+              gu(3,i,j) = (-3.0_DP*v(i,j) + 4.0_DP*v(i+1,j) - v(i+2,j)) / (2.0_DP*dx)
+              gu(5,i,j) = (-3.0_DP*tt(i,j) + 4.0_DP*tt(i+1,j) - tt(i+2,j)) / (2.0_DP*dx)
+            else if (east .and. .not. west .and. (i >= 5)) then
+              ! wall on east, sample to the left — i-2 local fluid
+              gu(1,i,j) = (3.0_DP*u(i,j) - 4.0_DP*u(i-1,j) + u(i-2,j)) / (2.0_DP*dx)
+              gu(3,i,j) = (3.0_DP*v(i,j) - 4.0_DP*v(i-1,j) + v(i-2,j)) / (2.0_DP*dx)
+              gu(5,i,j) = (3.0_DP*tt(i,j) - 4.0_DP*tt(i-1,j) + tt(i-2,j)) / (2.0_DP*dx)
+            else
+              ! solid both sides, or override stencil would leave slab — central
+              gu(1,i,j) = (u(i+1,j) - u(i-1,j)) / (2.0_DP*dx)
+              gu(3,i,j) = (v(i+1,j) - v(i-1,j)) / (2.0_DP*dx)
+              gu(5,i,j) = (tt(i+1,j) - tt(i-1,j)) / (2.0_DP*dx)
+            end if
+          end if
+          if (south .or. north) then
+            if (south .and. .not. north .and. (j + 2 <= ny_)) then
+              gu(2,i,j) = (-3.0_DP*u(i,j) + 4.0_DP*u(i,j+1) - u(i,j+2)) / (2.0_DP*dy)
+              gu(4,i,j) = (-3.0_DP*v(i,j) + 4.0_DP*v(i,j+1) - v(i,j+2)) / (2.0_DP*dy)
+              gu(6,i,j) = (-3.0_DP*tt(i,j) + 4.0_DP*tt(i,j+1) - tt(i,j+2)) / (2.0_DP*dy)
+            else if (north .and. .not. south .and. (j - 2 >= 1)) then
+              gu(2,i,j) = (3.0_DP*u(i,j) - 4.0_DP*u(i,j-1) + u(i,j-2)) / (2.0_DP*dy)
+              gu(4,i,j) = (3.0_DP*v(i,j) - 4.0_DP*v(i,j-1) + v(i,j-2)) / (2.0_DP*dy)
+              gu(6,i,j) = (3.0_DP*tt(i,j) - 4.0_DP*tt(i,j-1) + tt(i,j-2)) / (2.0_DP*dy)
+            else if (south .and. north) then
+              gu(2,i,j) = (u(i,j+1) - u(i,j-1)) / (2.0_DP*dy)
+              gu(4,i,j) = (v(i,j+1) - v(i,j-1)) / (2.0_DP*dy)
+              gu(6,i,j) = (tt(i,j+1) - tt(i,j-1)) / (2.0_DP*dy)
+            end if
+          end if
+        end if
+      end do
+    end do
+
     ! x-face fluxes: face k sits between padded cols k+1 | k+2. rust
     ! faces f=1..nx-1 map to interior-interior pairs; at np>1 the slab
     ! seam faces (k=1 west, k=nx_l+1 east) are true interior faces of
@@ -317,6 +369,48 @@ contains
         if (west_dom .and. k == 1) cycle
         if (east_dom .and. k == nx_l+1) cycle
         i = k + 1
+        if (solid_mask(i,j) .or. solid_mask(i+1,j)) then
+          if (solid_mask(i,j) .and. .not. solid_mask(i+1,j)) then
+            ! solid on left cell (i=k), fluid on right cell (i+1=k+1)
+            ! Rust quad_deriv_at(0, u_fluid, u_next, wall_x, c_fluid, c_next, wall_x)
+            ! on uniform grid = (9*u_fluid - u_next)/(3*dx)
+            muf = mu_cells(i+1,j)
+            if (has_turb) muf = muf + mu_t(i+1,j)
+            dudx = (9.0_DP * u(i+1,j) - u(i+2,j)) / (3.0_DP * dx)
+            dvdx = (9.0_DP * v(i+1,j) - v(i+2,j)) / (3.0_DP * dx)
+          else if (solid_mask(i+1,j) .and. .not. solid_mask(i,j)) then
+            ! solid on right cell (i+1=k+1), fluid on left cell (i=k)
+            ! Rust quad_deriv_at(0, u_fluid, u_prev, wall_x, c_fluid, c_prev, wall_x)
+            ! on uniform grid = (-9*u_fluid + u_prev)/(3*dx)
+            muf = mu_cells(i,j)
+            if (has_turb) muf = muf + mu_t(i,j)
+            dudx = (-9.0_DP * u(i,j) + u(i-1,j)) / (3.0_DP * dx)
+            dvdx = (-9.0_DP * v(i,j) + v(i-1,j)) / (3.0_DP * dx)
+          else
+            cycle
+          end if
+          txx = muf * dudx
+          txy = muf * dvdx
+          q_wall = 0.0_DP
+          if (tw > 0.0_DP) then
+            if (solid_mask(i,j)) then
+              ! fluid cell is i+1
+              ! Rust dtdn = quad_deriv_at(tw, t_fluid, t_next, wall_x, c_fluid, c_next, wall_x)
+              ! on uniform grid = (-8*tw + 9*t_fluid - t_next)/(3*dx)
+              dtdn = (-8.0_DP * tw + 9.0_DP * tt(i+1,j) - tt(i+2,j)) / (3.0_DP * dx)
+            else
+              ! fluid cell is i, next cell i-1
+              ! Rust dtdn = quad_deriv_at(tw, t_fluid, t_prev, wall_x, c_fluid, c_prev, wall_x)
+              ! on uniform grid = (8*tw - 9*t_fluid + t_prev)/(3*dx)
+              dtdn = (8.0_DP * tw - 9.0_DP * tt(i,j) + tt(i-1,j)) / (3.0_DP * dx)
+            end if
+            q_wall = muf * kap * dtdn
+          end if
+          fxv(1,k,j) = txx
+          fxv(2,k,j) = txy
+          fxv(4,k,j) = q_wall
+          cycle
+        end if
         muf = 0.5_DP * (mu_cells(i,j) + mu_cells(i+1,j))
         if (has_turb) then
           mu_tf = 0.5_DP * (mu_t(i,j) + mu_t(i+1,j))
@@ -345,6 +439,39 @@ contains
     fyv = 0.0_DP
     do i = 3, nx_l+2
       do f = 2, ny_
+        ! body-wall y-face: solid on one side, fluid on the other.
+        if (solid_mask(i,f-1) .or. solid_mask(i,f)) then
+          if (solid_mask(i,f-1) .and. .not. solid_mask(i,f) .and. (f+1 <= ny_)) then
+            ! solid below, fluid above at f
+            muf = mu_cells(i,f)
+            if (has_turb) muf = muf + mu_t(i,f)
+            dudy = (9.0_DP * u(i,f) - u(i,f+1)) / (3.0_DP * dy)
+            dvdy = (9.0_DP * v(i,f) - v(i,f+1)) / (3.0_DP * dy)
+          else if (solid_mask(i,f) .and. .not. solid_mask(i,f-1) .and. (f-2 >= 1)) then
+            ! solid above, fluid below at f-1
+            muf = mu_cells(i,f-1)
+            if (has_turb) muf = muf + mu_t(i,f-1)
+            dudy = (-9.0_DP * u(i,f-1) + u(i,f-2)) / (3.0_DP * dy)
+            dvdy = (-9.0_DP * v(i,f-1) + v(i,f-2)) / (3.0_DP * dy)
+          else
+            cycle
+          end if
+          txy = muf * dudy
+          tyy = muf * dvdy
+          q_wall = 0.0_DP
+          if (tw > 0.0_DP) then
+            if (solid_mask(i,f-1)) then
+              dtdn = (-8.0_DP * tw + 9.0_DP * tt(i,f) - tt(i,f+1)) / (3.0_DP * dy)
+            else
+              dtdn = (8.0_DP * tw - 9.0_DP * tt(i,f-1) + tt(i,f-2)) / (3.0_DP * dy)
+            end if
+            q_wall = muf * kap * dtdn
+          end if
+          fyv(1,i-2,f) = txy
+          fyv(2,i-2,f) = tyy
+          fyv(3,i-2,f) = q_wall
+          cycle
+        end if
         muf = 0.5_DP * (mu_cells(i,f-1) + mu_cells(i,f))
         if (has_turb) then
           mu_tf = 0.5_DP * (mu_t(i,f-1) + mu_t(i,f))

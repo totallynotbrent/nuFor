@@ -2542,12 +2542,11 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
     // call); turbulence stays serial until its port. body cases march in
     // single-step chunks so rank 0 can re-project the band cells between
     // steps and broadcast the refreshed state; body-free cases march in
-    // one call. viscous body cases stay on the serial rust lane: the
-    // fortran viscous kernel wall-treats domain faces only, so a masked
-    // body under mpirun would silently skip the no-slip band.
+    // one call. eqair visc_body cases now ride the fortran viscous kernel
+    // under mpirun (the gate at nfor_mpi_step_visc was removed) so the
+    // no-slip band is wall-treated at every rank count.
     let visc_lam = cfg.physics.mu.is_some_and(|m| m > 0.0) && turb.is_none();
     let rans_sa = turb.is_some() && cfg.physics.mu.is_some_and(|m| m > 0.0);
-    let visc_body = (visc_lam || rans_sa) && body.is_some();
     // the five-species park5 lane under mpirun: the fortran core advances the
     // conserved four and the composition planes on an x-slab decomposition
     // and gathers the final full-domain state to rank 0 for output. an
@@ -2795,7 +2794,6 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
     }
     if mpi_launched()
         && matches!(model, ThermoModel::EqAir { .. })
-        && !visc_body
         && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam || rans_sa)
     {
         let is_root = mpi_rank().unwrap_or(0) == 0;

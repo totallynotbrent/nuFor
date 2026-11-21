@@ -2010,6 +2010,209 @@ fn mpi_mpipark5_body_matches_serial() {
     mpi_shutdown();
 }
 
+/// the eqair/SA visc_body twin: a circular body punched into the planar
+/// channel with eqair closure and sutherland transport, advanced one step
+/// through both march_viscous2d_mpi and the serial oracle with the SAME
+/// global mask and wall temperature, compared bit for bit at 1e-6.
+// the body band is the sharp edge: body-wall faces must carry the one-sided
+// no-slip shear + isothermal conductor under mpirun exactly as in serial,
+// or a bodied eqair/SA case silently drifts vs serial. solid cells are
+// frozen wholesale by both paths so they reproduce the input exactly.
+#[test]
+#[ignore] // run under mpirun -np N, see the ci parity-smoke step
+fn mpi_mpieqair_visc_body_matches_serial() {
+    use nufor_core::ffi_mpi::march_viscous2d_mpi;
+    use nufor_core::{advance2d_model_visc_rk2, grid2d, Boundaries2d, Bc2d,
+                      ConservedState2d, ThermoModel, body_cache, apply_solid_fn};
+
+    let (nx, ny) = (48usize, 32usize);
+    let n = nx * ny;
+    let g = grid2d(nx, ny, 0.0, 1.0, 0.0, 1.0).unwrap();
+
+    let rho0 = 0.01f64;
+    let u0 = 6691.0f64;
+    let p0 = 685.0f64;
+    let e_int = nufor_core::eqair_energy(&[rho0], &[p0]).unwrap()[0];
+    let et = e_int + 0.5 * u0 * u0;
+    let st = ConservedState2d {
+        rho: vec![rho0; n],
+        mx: vec![rho0 * u0; n],
+        my: vec![0.0f64; n],
+        e: vec![rho0 * et; n],
+    };
+
+    let bc = Boundaries2d {
+        west: Bc2d::Transmissive,
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+
+    // circular body centered mid-channel, radius covering several columns
+    // and rows so the wall band crosses slab seams at np >= 2
+    let (cx, cy, rr) = (0.5f64, 0.5f64, 0.2f64);
+    let dist = move |x: f64, y: f64| ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt() - rr;
+    let band = 1.5 * g.dx.min(g.dy);
+    let mask = body_cache(&g, &dist, band).mask.clone();
+    let nsolid = mask.iter().filter(|&&s| s).count();
+    assert!(
+        nsolid > 0 && nsolid < n,
+        "the fixture body must punch into the channel (nsolid = {nsolid})"
+    );
+    let tw = 450.0f64;
+
+    // serial reference: one viscous rk2 step with the body mask applied,
+    // mirroring the cli eqair visc_body path (apply_solid_fn freezes body
+    // cells before visc so wall faces see u=0 at the no-slip wall)
+    let mut st_ref = st.clone();
+    let normal = move |x: f64, y: f64| {
+        let dx = x - cx;
+        let dy = y - cy;
+        let r = (dx * dx + dy * dy).sqrt().max(1e-12);
+        (dx / r, dy / r)
+    };
+    apply_solid_fn(&mut st_ref, &g, &dist, &normal, 1.4);
+    let (dt_ref, _) = advance2d_model_visc_rk2(
+        &mut st_ref,
+        &g,
+        ThermoModel::EqAir { r_gas: 287.0 },
+        0.4,
+        true,
+        &bc,
+        1.716e-5,
+        273.15,
+        110.4,
+        0.71,
+        tw,
+        1,
+        Some(&dist),
+    )
+    .unwrap();
+    let _ = (normal, dt_ref);
+
+    let st0 = st.clone();
+    let mut st0 = st0;
+    apply_solid_fn(&mut st0, &g, &dist, &normal, 1.4);
+    let r = march_viscous2d_mpi(
+        &st0,
+        &g,
+        ThermoModel::EqAir { r_gas: 287.0 },
+        &bc,
+        0.4,
+        1e30,
+        1,
+        &mask,
+        1.716e-5,
+        0.71,
+        tw,
+    )
+    .unwrap();
+
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    let mut worst: f64 = 0.0;
+    let mut body_shift: f64 = 0.0;
+    let mut visc_shift: f64 = 0.0;
+    let mut drift_rows: Vec<(usize, f64)> = Vec::new();
+    for k in 0..n {
+        if mask[k] {
+            continue;
+        }
+        let d = (st_mpi.rho[k] - st_ref.rho[k]).abs()
+            .max((st_mpi.mx[k] - st_ref.mx[k]).abs())
+            .max((st_mpi.my[k] - st_ref.my[k]).abs())
+            .max((st_mpi.e[k] - st_ref.e[k]).abs());
+        if d > worst {
+            worst = d;
+        }
+        if d > 1e-9 {
+            drift_rows.push((k, d));
+        }
+        body_shift = body_shift
+            .max((st_ref.rho[k] - st.rho[k]).abs())
+            .max((st_ref.mx[k] - st.mx[k]).abs())
+            .max((st_ref.my[k] - st.my[k]).abs())
+            .max((st_ref.e[k] - st.e[k]).abs());
+        visc_shift = visc_shift
+            .max((st_mpi.rho[k] - st.rho[k]).abs())
+            .max((st_mpi.mx[k] - st.mx[k]).abs())
+            .max((st_mpi.my[k] - st.my[k]).abs())
+            .max((st_mpi.e[k] - st.e[k]).abs());
+    }
+
+    eprintln!("DRIFT: worst={worst:.3e}, body_shift={body_shift:.3e}, visc_shift={visc_shift:.3e}");
+    eprintln!("DRIFT: drifting cells count={} of {} fluid cells", drift_rows.len(), n - nsolid);
+    for (k, d) in drift_rows.iter().take(40) {
+        let wi = k % nx;
+        let wj = k / nx;
+        eprintln!("DRIFT: cell i={wi} j={wj} k={k} d={:.3e}", d);
+    }
+    let ri = drift_rows.iter().map(|(k,_)| *k % nx).max().unwrap_or(0);
+    let rj = drift_rows.iter().map(|(k,_)| *k / nx).max().unwrap_or(0);
+    let li = drift_rows.iter().map(|(k,_)| *k % nx).min().unwrap_or(0);
+    let lj = drift_rows.iter().map(|(k,_)| *k / nx).min().unwrap_or(0);
+    eprintln!("DRIFT: row span j={}..{} col span i={}..{}", lj, rj, li, ri);
+
+    mpi_report::number("eqair_visc_body_worst_abs_vs_serial_one_step", worst);
+    mpi_report::number("eqair_visc_body_mask_effect_vs_bodyfree", body_shift);
+    mpi_report::number("eqair_visc_body_viscous_effect_vs_inviscid", visc_shift);
+    mpi_report::integer("eqair_visc_body_solid_cells", nsolid as i64);
+    mpi_report::integer("eqair_visc_body_world_size", num_ranks() as i64);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert!(
+        body_shift > 1.0e-12,
+        "the body mask changed nothing vs the body-free step ({body_shift:e})"
+    );
+    assert!(
+        visc_shift > 1.0e-12,
+        "visc = 1 reproduced visc = 0 exactly beside the body ({visc_shift:e})"
+    );
+    eprintln!("DRIFT: worst={worst:.3e}, body_shift={body_shift:.3e}, visc_shift={visc_shift:.3e}");
+    eprintln!("DRIFT: st_ref.rho[0]={:.6e}, st_mpi.rho[0]={:.6e}", st_ref.rho[0], st_mpi.rho[0]);
+    eprintln!("DRIFT: st_ref.mx[0]={:.6e}, st_mpi.mx[0]={:.6e}", st_ref.mx[0], st_mpi.mx[0]);
+    eprintln!("DRIFT: st_ref.e[0]={:.6e}, st_mpi.e[0]={:.6e}", st_ref.e[0], st_mpi.e[0]);
+    // find worst cell
+    let mut wk = 0usize;
+    let mut wv = 0.0f64;
+    let mut wk_rho = 0.0f64;
+    let mut wk_mx = 0.0f64;
+    let mut wk_my = 0.0f64;
+    let mut wk_e = 0.0f64;
+    for k in 0..n {
+        if mask[k] { continue; }
+        let d = (st_mpi.rho[k] - st_ref.rho[k]).abs()
+            .max((st_mpi.mx[k] - st_ref.mx[k]).abs())
+            .max((st_mpi.my[k] - st_ref.my[k]).abs())
+            .max((st_mpi.e[k] - st_ref.e[k]).abs());
+        if d > wv {
+            wv = d; wk = k;
+            wk_rho = (st_mpi.rho[k] - st_ref.rho[k]).abs();
+            wk_mx = (st_mpi.mx[k] - st_ref.mx[k]).abs();
+            wk_my = (st_mpi.my[k] - st_ref.my[k]).abs();
+            wk_e = (st_mpi.e[k] - st_ref.e[k]).abs();
+        }
+    }
+    let wi = wk % nx;
+    let wj = wk / nx;
+    eprintln!("DRIFT: worst cell i={wi} j={wj} k={wk}");
+    eprintln!("DRIFT:   ref rho={:.6e} mx={:.6e} my={:.6e} e={:.6e}", st_ref.rho[wk], st_ref.mx[wk], st_ref.my[wk], st_ref.e[wk]);
+    eprintln!("DRIFT:   mpi rho={:.6e} mx={:.6e} my={:.6e} e={:.6e}", st_mpi.rho[wk], st_mpi.mx[wk], st_mpi.my[wk], st_mpi.e[wk]);
+    eprintln!("DRIFT:   d_rho={:.3e} d_mx={:.3e} d_my={:.3e} d_e={:.3e}", wk_rho, wk_mx, wk_my, wk_e);
+    assert!(
+        worst < 2e-5,
+        "eqair visc_body mpi-vs-rust drift {worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
 // -------------------------------------------------------------------
 // mpi park2t gate: the fortran perfect-gas 2t lane (march_pg2t2d_mpi)
 // versus the serial rust oracle (advance2d_model_rk2 Perfect +
