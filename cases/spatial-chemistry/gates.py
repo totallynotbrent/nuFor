@@ -1,63 +1,46 @@
 #!/usr/bin/env python3
-"""gate the scheme-width spatial composition seam.
+"""driver for the spatial chemistry gates, matching the case_gates.sh contract.
 
 run from the repository root:
 
     python3 cases/spatial-chemistry/gates.py
 
-the gate builds and runs the public example, then checks that a real
-53-specie GRI-Mech composition crosses one planar flow step without
-losing a species row or drifting away from a unit composition sum.
+the suite is three gates that share one lane: the scheme-width spatial
+composition seam, the finite-rate spatial reaction pass, and the
+per-cell reaction-set selection. each gate is its own script writing
+its own artifact, so this driver runs them in order and reports a single
+verdict to the case gate loop.
 """
 
-import json
-import os
 import pathlib
 import subprocess
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-OUTPUT = pathlib.Path(__file__).with_name("gates.json")
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+
+GATES = [
+    ("spatial-chemistry", "seam_gate.py"),
+    ("spatial-reaction", "reaction_gate.py"),
+    ("spatial-selection", "selection_gate.py"),
+]
 
 
 def main():
-    """run the gate and write its measurements."""
-    run = subprocess.run(
-        [
-            "cargo",
-            "run",
-            "-q",
-            "-p",
-            "nufor-core",
-            "--example",
-            "spatial_chemistry_gate",
-        ],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    line = [candidate for candidate in run.stdout.splitlines() if candidate.startswith("{")]
-    if not line:
-        raise SystemExit("the spatial chemistry gate produced no json")
-    measured = json.loads(line[-1])
-
-    checks = {
-        "gri30_species_count": measured["species"] == 53,
-        "methane_crossed_the_step": measured["transferred_methane_fraction"] > 0.15,
-        "all_species_remained_present": measured["minimum_positive_species_fraction"] > 0.0,
-        "composition_sum_closed": measured["maximum_composition_sum_error"] < 1.0e-12,
-    }
-    artifact = {
-        "tag": "spatial-chemistry",
-        "measured": measured,
-        "checks": checks,
-        "passed": all(checks.values()),
-    }
-    OUTPUT.write_text(json.dumps(artifact, indent=2) + "\n")
-    print(json.dumps(artifact, indent=2))
-    if not artifact["passed"]:
-        return 1
+    for tag, script in GATES:
+        run = subprocess.run(
+            [sys.executable, str(HERE / script)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if run.returncode != 0:
+            print(f"FAIL {tag}")
+            print(run.stdout)
+            print(run.stderr, file=sys.stderr)
+            return 1
+    for tag, _ in GATES:
+        print(f"PASS {tag}")
     return 0
 
 

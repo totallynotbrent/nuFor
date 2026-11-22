@@ -197,8 +197,7 @@ flowchart LR
    and Smoluchowski temperature-jump wall conditions from the same body of
    work stay research extras: below 43 km the trajectory is continuum
    (Kn << 1), so slip walls are a branch, not a planned step.
-8a. **Combustion chemistry (engine chamber flow)**: the first cut is
-   built. Nine species for the H2/O2 lane, advected beside the
+8a. **Combustion chemistry (engine chamber flow)**: done. Nine species for the H2/O2 lane, advected beside the
    conserved state with operator-split finite-rate chemistry over
    NASA-7 thermodynamics, and the face fluxes carry the composition.
    The chamber injects the burned gas as a composition and enthalpy

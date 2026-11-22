@@ -27,6 +27,8 @@ case_gates=(
   "cases/aeroshell-station field"
   "cases/engine-wall-bracket committed"
   "cases/tank-feed committed"
+  "cases/chamber-throat-gri30 committed"
+  "cases/spatial-chemistry committed"
 )
 
 fails=0
