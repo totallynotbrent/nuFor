@@ -2,21 +2,6 @@
 title: nuFor
 ---
 
-> **Work in progress.** nuFor is not complete. The validated core today:
-> 1D/2D/3D Euler, 2D/3D viscous Navier-Stokes, Spalart-Allmaras RANS,
-> masked bodies and cut cells, an axisymmetric solver, an equilibrium-air
-> closure (CEA table + TGAS1 fits) on the hypersonic 2D paths, and an
-> MPI-parallel Fortran march for the 2D equilibrium-air cases,
-> exercised across a four-station atmospheric-entry sweep with a
-> 1280x640 anchor run, and live two-temperature nonequilibrium
-> (Park 2T) on the research path, plus the wall-resolved stagnation
-> heating gate (Fay-Riddell). Species continuity has landed;
-> unstructured triangular meshes are in and gated, with the arbitrary-
-> geometry payoff still the largest single lift. Cases run from the CLI
-> today; the web UI
-> covers the fixed case set with field visualization, probes, and
-> CSV / VTK / HDF5 export.
-
 nuFor is a CPU-first computational fluid dynamics code I've been building
 for my hypersonic re-entry work: finite-volume solvers for the compressible
 Euler and Navier-Stokes equations, written as Fortran numerical kernels
@@ -95,6 +80,5 @@ Spalart-Allmaras RANS, masked bodies, an axisymmetric solver, the
 equilibrium-air closure, live two-temperature nonequilibrium (Park 2T),
 five-species finite-rate chemistry (Park 5), catalytic wall
 conditions with an accommodation coefficient on the species viscous
-lane, and an MPI-parallel Fortran march. Open work: the species and
-combustion physics under MPI, and broad experimental validation. The
-[[roadmap|roadmap]] tracks it capability by capability.
+lane, and an MPI-parallel Fortran march. The full solver capability set
+is on the [[roadmap|roadmap]].
