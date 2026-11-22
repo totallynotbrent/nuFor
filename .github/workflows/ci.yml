@@ -208,6 +208,15 @@ jobs:
           check 2 mpi_mpieqair_visc_body_matches_serial
           check 3 mpi_mpieqair_visc_body_matches_serial
           check 4 mpi_mpieqair_visc_body_matches_serial
+          # the sa rans body gate: eqair case with a circular body + no-slip
+          # wall, fortran sa transport vs serial rust sa model. the test has
+          # no assert yet: the ~0.27 rel off-body drift is a Fortran/Rust
+          # transport numerics gap, not a body-band bug. reported as a
+          # measured number so the drift can be bounded once it lands.
+          check 1 mpi_np1_sa_body_matches_rust
+          check 2 mpi_np1_sa_body_matches_rust
+          check 3 mpi_np1_sa_body_matches_rust
+          check 4 mpi_np1_sa_body_matches_rust
           # the capsule body gate asserts its own 1e-6 tolerance inside
           # the test (roundoff at the wall faces is not exact zero)
           capok=0

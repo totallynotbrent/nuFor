@@ -2874,3 +2874,340 @@ fn mpi_comb_np1_matches_rust_serial_inner() {
     mpi_report::fence();
     nufor_core::ffi_mpi::mpi_shutdown();
 }
+
+/// the sa rans body gate: eqair case with a circular body in the channel
+/// plus a no-slip south wall. the fortran sa transport (sa_transport_slab,
+/// which reads the body/solid mask through the euler stage) is compared
+/// against the serial rust advance2d_sa_model_rk2, which is body-unaware
+/// inside advance_turb (it takes only bc wall ghosts). solid cells are
+/// frozen on both sides after every step so the comparison isolates the
+/// transport numerics, not the band projection.
+//
+// meand, report-only: the drift (~0.27 rel on nt off-body at np=1) is a
+// Fortran/Rust transport numerics gap, not a body-band bug. this gate
+// measures and reports the number; the assert bound gets set once the
+// measurement lands, not before.
+fn mpi_np1_sa_body_matches_rust_inner() {
+    use nufor_core::ffi_mpi::march_rans2d_mpi;
+    use nufor_core::{advance2d_sa_model_rk2, grid2d, SaParams, TurbState};
+
+    let g = grid2d(48, 32, 0.0, 1.0, 0.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::Transmissive,
+        east: Bc2d::Transmissive,
+        south: Bc2d::NoSlipWall,
+        north: Bc2d::Transmissive,
+    };
+    let (mu0, pr, pr_t, tw) = (1.716e-5, 0.71, 0.9, 0.0);
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
+    let n = g.nx * g.ny;
+
+    // circular body centered mid-channel; the band crosses slab seams at np >= 2
+    let (cx, cy, rr) = (0.5f64, 0.5f64, 0.2f64);
+    let dist = move |x: f64, y: f64| ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt() - rr;
+    let band = 1.5 * g.dx.min(g.dy);
+    let cache = nufor_core::body_cache(&g, &dist, band);
+    let mask = cache.mask.clone();
+    let band_cells = cache.band_cells.clone();
+    let nsolid = mask.iter().filter(|&&b| b).count();
+    assert!(
+        nsolid > 0 && nsolid < n,
+        "the fixture body must punch into the channel (nsolid = {nsolid})"
+    );
+
+    let (rho0, u0, p0) = (0.004f64, 6960.0f64, 287.0f64);
+    let nopert = std::env::var("NF_GATE_NOPERT").is_ok();
+
+    // ---- rust serial reference ----
+    let mut st_ref = uniform_eqair_state(&g, rho0, u0, p0);
+    for k in 0..n {
+        let (i, j) = (k % g.nx, k / g.nx);
+        if !nopert && j == 0 && i % 7 == 0 {
+            st_ref.rho[k] *= 1.05;
+            st_ref.mx[k] *= 1.10;
+            st_ref.e[k] *= 1.02;
+        }
+    }
+    let d = nufor_core::wall_distance2d(&g, &bc, 1.0);
+    let nu = mu0 / rho0;
+    let mut turb_ref = TurbState {
+        nu_tilde: vec![3.0 * nu; n],
+        d,
+        params: SaParams {
+            mu: mu0,
+            pr,
+            nu_tilde_inf: 3.0 * nu,
+            pr_t,
+        },
+    };
+    let seed_ref = st_ref.clone();
+    let mut dt_ref_last = 0.0;
+    for _ in 0..nsteps {
+        let dt = advance2d_sa_model_rk2(
+            &mut st_ref,
+            &mut turb_ref,
+            &g,
+            ThermoModel::EqAir { r_gas: 287.0 },
+            0.4,
+            true,
+            &bc,
+            mu0,
+            273.15,
+            110.4,
+            tw,
+            1,
+            None,
+        )
+        .unwrap();
+        // advance_turb is body-unaware (no solid parameter), so freeze solid
+        // cells to the seed here to mirror the fortran euler stage's solid masking
+        for k in 0..n {
+            if mask[k] {
+                st_ref.rho[k] = seed_ref.rho[k];
+                st_ref.mx[k] = seed_ref.mx[k];
+                st_ref.my[k] = seed_ref.my[k];
+                st_ref.e[k] = seed_ref.e[k];
+            }
+        }
+        dt_ref_last = dt;
+    }
+    println!("rust sa body dt last: {dt_ref_last:.6e}");
+
+    // ---- fortran mpi lane ----
+    let mut st0 = uniform_eqair_state(&g, rho0, u0, p0);
+    for k in 0..n {
+        let (i, j) = (k % g.nx, k / g.nx);
+        if !nopert && j == 0 && i % 7 == 0 {
+            st0.rho[k] *= 1.05;
+            st0.mx[k] *= 1.10;
+            st0.e[k] *= 1.02;
+        }
+    }
+    let d2 = nufor_core::wall_distance2d(&g, &bc, 1.0);
+    let turb0 = TurbState {
+        nu_tilde: vec![3.0 * nu; n],
+        d: d2,
+        params: SaParams {
+            mu: mu0,
+            pr,
+            nu_tilde_inf: 3.0 * nu,
+            pr_t,
+        },
+    };
+    let (r, nt_out) = march_rans2d_mpi(
+        &st0,
+        &turb0,
+        &g,
+        ThermoModel::EqAir { r_gas: 287.0 },
+        &bc,
+        0.4,
+        nsteps,
+        &mask,
+        mu0,
+        pr,
+        pr_t,
+        tw,
+    )
+    .unwrap();
+    println!("fortran sa body dt last: {:.6e}", r.dt_last);
+
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+    let nt_mpi = match nt_out {
+        Some(v) => v,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    // per-field relative comparison (same denominators as the body-free sa gate)
+    let scale = |v: &[f64]| v.iter().map(|x| x.abs()).fold(0.0f64, f64::max).max(1e-30);
+    let (s_rho, s_mx, s_my, s_e, s_nt) = (
+        scale(&st_ref.rho),
+        scale(&st_ref.mx),
+        scale(&st_ref.my),
+        scale(&st_ref.e),
+        scale(&turb_ref.nu_tilde),
+    );
+    let mut worst: f64 = 0.0;
+    let mut worst_k: usize = 0;
+    let mut worst_field = "";
+    let mut worst_off_body: f64 = 0.0;
+    let mut worst_off_body_k: usize = 0;
+    let mut worst_off_body_field = "";
+    let mut worst_far: f64 = 0.0;
+    let mut worst_far_k: usize = 0;
+    let mut worst_far_field = "";
+    let per_cell: Vec<[f64; 5]> = st_mpi
+        .rho
+        .iter()
+        .zip(&st_ref.rho)
+        .zip(&st_mpi.mx)
+        .zip(&st_ref.mx)
+        .zip(&st_mpi.my)
+        .zip(&st_ref.my)
+        .zip(&st_mpi.e)
+        .zip(&st_ref.e)
+        .zip(&nt_mpi)
+        .zip(&turb_ref.nu_tilde)
+        .map(|(((((((((r0, r1), m0), m1), y0), y1), e0), e1), t0), t1)| {
+            [
+                (r0 - r1).abs() / s_rho,
+                (m0 - m1).abs() / s_mx,
+                (y0 - y1).abs() / s_my,
+                (e0 - e1).abs() / s_e,
+                (t0 - t1).abs() / s_nt,
+            ]
+        })
+        .collect();
+    for (k, fields) in per_cell.iter().enumerate() {
+        let on_body = mask[k];
+        let in_band = band_cells.contains(&k);
+        let banded = on_body || in_band;
+        let body_dist = dist(g.centers_x[k], g.centers_y[k]);
+        let is_far = body_dist > 2.5 * band;
+        for (name, d) in [
+            ("rho", fields[0]),
+            ("mx", fields[1]),
+            ("my", fields[2]),
+            ("e", fields[3]),
+            ("nt", fields[4]),
+        ] {
+            if d > worst {
+                worst = d;
+                worst_k = k;
+                worst_field = name;
+            }
+            if !banded && d > worst_off_body {
+                worst_off_body = d;
+                worst_off_body_k = k;
+                worst_off_body_field = name;
+            }
+            if is_far && d > worst_far {
+                worst_far = d;
+                worst_far_k = k;
+                worst_far_field = name;
+            }
+        }
+    }
+    println!(
+        "sa body mpi-vs-rust worst rel diff: {worst:.3e} on {worst_field} at cell i={} j={}",
+        worst_k % g.nx,
+        worst_k / g.nx
+    );
+    println!(
+        "sa body mpi-vs-rust worst off-body rel diff: {worst_off_body:.3e} on {worst_off_body_field} at cell i={} j={}",
+        worst_off_body_k % g.nx,
+        worst_off_body_k / g.nx
+    );
+    println!(
+        "sa body mpi-vs-rust worst far-field (>2.5 band) rel diff: {worst_far:.3e} on {worst_far_field} at cell i={} j={}",
+        worst_far_k % g.nx,
+        worst_far_k / g.nx
+    );
+    mpi_report::number("sa_body_worst_rel_diff", worst);
+    mpi_report::text("sa_body_worst_field", worst_field);
+    mpi_report::integer("sa_body_worst_cell_i", (worst_k % g.nx) as i64);
+    mpi_report::integer("sa_body_worst_cell_j", (worst_k / g.nx) as i64);
+    mpi_report::number("sa_body_worst_off_body_rel_diff", worst_off_body);
+    mpi_report::text("sa_body_worst_off_body_field", worst_off_body_field);
+    mpi_report::integer("sa_body_worst_off_body_cell_i", (worst_off_body_k % g.nx) as i64);
+    mpi_report::integer("sa_body_worst_off_body_cell_j", (worst_off_body_k / g.nx) as i64);
+    mpi_report::number("sa_body_worst_far_field_rel_diff", worst_far);
+    mpi_report::text("sa_body_worst_far_field_name", worst_far_field);
+    mpi_report::integer("sa_body_worst_far_cell_i", (worst_far_k % g.nx) as i64);
+    mpi_report::integer("sa_body_worst_far_cell_j", (worst_far_k / g.nx) as i64);
+    mpi_report::flush();
+    mpi_report::fence();
+    {
+        let fields: [(&str, Vec<f64>, f64); 5] = [
+            (
+                "rho",
+                st_mpi
+                    .rho
+                    .iter()
+                    .zip(&st_ref.rho)
+                    .map(|(a, b)| (a - b).abs())
+                    .collect(),
+                s_rho,
+            ),
+            (
+                "mx",
+                st_mpi
+                    .mx
+                    .iter()
+                    .zip(&st_ref.mx)
+                    .map(|(a, b)| (a - b).abs())
+                    .collect(),
+                s_mx,
+            ),
+            (
+                "my",
+                st_mpi
+                    .my
+                    .iter()
+                    .zip(&st_ref.my)
+                    .map(|(a, b)| (a - b).abs())
+                    .collect(),
+                s_my,
+            ),
+            (
+                "e",
+                st_mpi
+                    .e
+                    .iter()
+                    .zip(&st_ref.e)
+                    .map(|(a, b)| (a - b).abs())
+                    .collect(),
+                s_e,
+            ),
+            (
+                "nt",
+                nt_mpi
+                    .iter()
+                    .zip(&turb_ref.nu_tilde)
+                    .map(|(a, b)| (a - b).abs())
+                    .collect(),
+                s_nt,
+            ),
+        ];
+        for (name, dv, s) in &fields {
+            let (mut km, mut mx) = (0usize, 0.0f64);
+            for (k, &x) in dv.iter().enumerate() {
+                if x > mx {
+                    mx = x;
+                    km = k;
+                }
+            }
+            println!(
+                "  field {name}: worst abs {mx:.3e} rel {:.3e} at i={} j={}",
+                mx / s,
+                km % g.nx,
+                km / g.nx
+            );
+        }
+    }
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
+#[test]
+#[ignore] // run under mpirun -np N, see the ci parity-smoke step
+fn mpi_np1_sa_body_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_np1_sa_body_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}

@@ -210,6 +210,7 @@ def main():
         TWOT_LANE: "mpi_np1_2t_matches_rust",
         "viscous": "mpi_np1_visc_matches_rust",
         "sa": "mpi_np1_sa_matches_rust",
+        "sa_body": "mpi_np1_sa_body_matches_rust",
         "body": "mpi_np1_matches_rust_capsule",
         "eqair_visc_body": "mpi_mpieqair_visc_body_matches_serial",
         "gather": "mpi_gather_nf_fields_reassembles_exactly",
