@@ -40,7 +40,9 @@ Every case run also writes two small logs next to the `case.toml`:
 `run-log.txt` is a human-readable summary (grid, timestep count, wall clock,
 freestream state, peak pressure and temperature), and `run-log.csv` appends
 the same numbers as one row per run so a report or spreadsheet can diff
-runs head-to-head.
+runs head-to-head. When a march goes non-finite, the run reports the
+divergence on stderr instead of panicking, and the run log skips the peak
+summary rather than reporting a peak from garbage cells.
 
 | What you want | Key fields to change |
 |---|---|

@@ -3673,11 +3673,17 @@ fn write_run_log_2d(
     if flow.is_empty() {
         return;
     }
+    // a diverged march carries non-finite pressure, so the peak search
+    // ignores those cells and the ordering stays total.
     let i_pk = flow
         .iter()
         .copied()
-        .max_by(|&a, &b| p[a].partial_cmp(&p[b]).unwrap())
-        .unwrap();
+        .filter(|&k| p[k].is_finite())
+        .max_by(|&a, &b| p[a].partial_cmp(&p[b]).unwrap_or(std::cmp::Ordering::Equal));
+    let Some(i_pk) = i_pk else {
+        eprintln!("run-log: every flow cell holds a non-finite pressure; the march diverged");
+        return;
+    };
     let (rho_ref, p_ref, u_ref) = match &cfg.initial_condition {
         nufor_config::InitialCondition::Uniform { rho, u, p, .. } => (*rho, *p, *u),
         nufor_config::InitialCondition::TwoState { left, .. } => (left.rho, left.p, left.u),
