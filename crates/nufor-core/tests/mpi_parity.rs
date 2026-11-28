@@ -2022,8 +2022,10 @@ fn mpi_mpipark5_body_matches_serial() {
 #[ignore] // run under mpirun -np N, see the ci parity-smoke step
 fn mpi_mpieqair_visc_body_matches_serial() {
     use nufor_core::ffi_mpi::march_viscous2d_mpi;
-    use nufor_core::{advance2d_model_visc_rk2, grid2d, Boundaries2d, Bc2d,
-                      ConservedState2d, ThermoModel, body_cache, apply_solid_fn};
+    use nufor_core::{
+        advance2d_model_visc_rk2, apply_solid_fn, body_cache, grid2d, Bc2d, Boundaries2d,
+        ConservedState2d, ThermoModel,
+    };
 
     let (nx, ny) = (48usize, 32usize);
     let n = nx * ny;
@@ -2122,8 +2124,10 @@ fn mpi_mpieqair_visc_body_matches_serial() {
     let mut scale_mx = 0.0f64;
     let mut scale_my = 0.0f64;
     let mut scale_e = 0.0f64;
-    for k in 0..n {
-        if mask[k] { continue; }
+    for (k, &is_solid) in mask.iter().enumerate().take(n) {
+        if is_solid {
+            continue;
+        }
         scale_rho = scale_rho.max(st_ref.rho[k].abs());
         scale_mx = scale_mx.max(st_ref.mx[k].abs());
         scale_my = scale_my.max(st_ref.my[k].abs());
@@ -2136,14 +2140,15 @@ fn mpi_mpieqair_visc_body_matches_serial() {
     let mut worst: f64 = 0.0;
     let mut body_shift: f64 = 0.0;
     let mut visc_shift: f64 = 0.0;
-    for k in 0..n {
-        if mask[k] {
+    for (k, &is_solid) in mask.iter().enumerate().take(n) {
+        if is_solid {
             continue;
         }
-        let d = (st_mpi.rho[k] - st_ref.rho[k]).abs() / s_rho
-            .max((st_mpi.mx[k] - st_ref.mx[k]).abs() / s_mx)
-            .max((st_mpi.my[k] - st_ref.my[k]).abs() / s_my)
-            .max((st_mpi.e[k] - st_ref.e[k]).abs() / s_e);
+        let d = (st_mpi.rho[k] - st_ref.rho[k]).abs()
+            / s_rho
+                .max((st_mpi.mx[k] - st_ref.mx[k]).abs() / s_mx)
+                .max((st_mpi.my[k] - st_ref.my[k]).abs() / s_my)
+                .max((st_mpi.e[k] - st_ref.e[k]).abs() / s_e);
         if d > worst {
             worst = d;
         }
@@ -2163,16 +2168,20 @@ fn mpi_mpieqair_visc_body_matches_serial() {
     }
 
     eprintln!("DRIFT: worst={worst:.3e}, body_shift={body_shift:.3e}, visc_shift={visc_shift:.3e}");
-    eprintln!("DRIFT: drifting cells count={} of {} fluid cells", drift_rows.len(), n - nsolid);
+    eprintln!(
+        "DRIFT: drifting cells count={} of {} fluid cells",
+        drift_rows.len(),
+        n - nsolid
+    );
     for (k, d) in drift_rows.iter() {
         let wi = k % nx;
         let wj = k / nx;
         eprintln!("DRIFT: cell i={wi} j={wj} k={k} d={:.3e}", d);
     }
-    let ri = drift_rows.iter().map(|(k,_)| *k % nx).max().unwrap_or(0);
-    let rj = drift_rows.iter().map(|(k,_)| *k / nx).max().unwrap_or(0);
-    let li = drift_rows.iter().map(|(k,_)| *k % nx).min().unwrap_or(0);
-    let lj = drift_rows.iter().map(|(k,_)| *k / nx).min().unwrap_or(0);
+    let ri = drift_rows.iter().map(|(k, _)| *k % nx).max().unwrap_or(0);
+    let rj = drift_rows.iter().map(|(k, _)| *k / nx).max().unwrap_or(0);
+    let li = drift_rows.iter().map(|(k, _)| *k % nx).min().unwrap_or(0);
+    let lj = drift_rows.iter().map(|(k, _)| *k / nx).min().unwrap_or(0);
     eprintln!("DRIFT: row span j={}..{} col span i={}..{}", lj, rj, li, ri);
 
     mpi_report::number("eqair_visc_body_worst_abs_vs_serial_one_step", worst);
@@ -2191,9 +2200,18 @@ fn mpi_mpieqair_visc_body_matches_serial() {
         "visc = 1 reproduced visc = 0 exactly beside the body ({visc_shift:e})"
     );
     eprintln!("DRIFT: worst={worst:.3e}, body_shift={body_shift:.3e}, visc_shift={visc_shift:.3e}");
-    eprintln!("DRIFT: st_ref.rho[0]={:.6e}, st_mpi.rho[0]={:.6e}", st_ref.rho[0], st_mpi.rho[0]);
-    eprintln!("DRIFT: st_ref.mx[0]={:.6e}, st_mpi.mx[0]={:.6e}", st_ref.mx[0], st_mpi.mx[0]);
-    eprintln!("DRIFT: st_ref.e[0]={:.6e}, st_mpi.e[0]={:.6e}", st_ref.e[0], st_mpi.e[0]);
+    eprintln!(
+        "DRIFT: st_ref.rho[0]={:.6e}, st_mpi.rho[0]={:.6e}",
+        st_ref.rho[0], st_mpi.rho[0]
+    );
+    eprintln!(
+        "DRIFT: st_ref.mx[0]={:.6e}, st_mpi.mx[0]={:.6e}",
+        st_ref.mx[0], st_mpi.mx[0]
+    );
+    eprintln!(
+        "DRIFT: st_ref.e[0]={:.6e}, st_mpi.e[0]={:.6e}",
+        st_ref.e[0], st_mpi.e[0]
+    );
     // find worst cell
     let mut wk = 0usize;
     let mut wv = 0.0f64;
@@ -2201,14 +2219,18 @@ fn mpi_mpieqair_visc_body_matches_serial() {
     let mut wk_mx = 0.0f64;
     let mut wk_my = 0.0f64;
     let mut wk_e = 0.0f64;
-    for k in 0..n {
-        if mask[k] { continue; }
-        let d = (st_mpi.rho[k] - st_ref.rho[k]).abs()
+    for (k, &is_solid) in mask.iter().enumerate().take(n) {
+        if is_solid {
+            continue;
+        }
+        let d = (st_mpi.rho[k] - st_ref.rho[k])
+            .abs()
             .max((st_mpi.mx[k] - st_ref.mx[k]).abs())
             .max((st_mpi.my[k] - st_ref.my[k]).abs())
             .max((st_mpi.e[k] - st_ref.e[k]).abs());
         if d > wv {
-            wv = d; wk = k;
+            wv = d;
+            wk = k;
             wk_rho = (st_mpi.rho[k] - st_ref.rho[k]).abs();
             wk_mx = (st_mpi.mx[k] - st_ref.mx[k]).abs();
             wk_my = (st_mpi.my[k] - st_ref.my[k]).abs();
@@ -2218,9 +2240,18 @@ fn mpi_mpieqair_visc_body_matches_serial() {
     let wi = wk % nx;
     let wj = wk / nx;
     eprintln!("DRIFT: worst cell i={wi} j={wj} k={wk}");
-    eprintln!("DRIFT:   ref rho={:.6e} mx={:.6e} my={:.6e} e={:.6e}", st_ref.rho[wk], st_ref.mx[wk], st_ref.my[wk], st_ref.e[wk]);
-    eprintln!("DRIFT:   mpi rho={:.6e} mx={:.6e} my={:.6e} e={:.6e}", st_mpi.rho[wk], st_mpi.mx[wk], st_mpi.my[wk], st_mpi.e[wk]);
-    eprintln!("DRIFT:   d_rho={:.3e} d_mx={:.3e} d_my={:.3e} d_e={:.3e}", wk_rho, wk_mx, wk_my, wk_e);
+    eprintln!(
+        "DRIFT:   ref rho={:.6e} mx={:.6e} my={:.6e} e={:.6e}",
+        st_ref.rho[wk], st_ref.mx[wk], st_ref.my[wk], st_ref.e[wk]
+    );
+    eprintln!(
+        "DRIFT:   mpi rho={:.6e} mx={:.6e} my={:.6e} e={:.6e}",
+        st_mpi.rho[wk], st_mpi.mx[wk], st_mpi.my[wk], st_mpi.e[wk]
+    );
+    eprintln!(
+        "DRIFT:   d_rho={:.3e} d_mx={:.3e} d_my={:.3e} d_e={:.3e}",
+        wk_rho, wk_mx, wk_my, wk_e
+    );
     assert!(
         worst < 2e-5,
         "eqair visc_body mpi-vs-rust drift {worst:.3e}"
@@ -2380,6 +2411,663 @@ fn mpi_pg2t_matches_rust_sod2d_inner() {
 /// floored by the field's rms scale so a zero-crossing cell does not blow up.
 fn brefscale(scale: f64, bref: f64) -> f64 {
     bref.abs().max(scale)
+}
+
+// ---------------------------------------------------------------------------
+// the reservoir boundary in the two-temperature lanes: the 2t lane and the
+// pg2t lane both marched the boundary as transmissive, so a case run under
+// mpirun lost its inflow without any error. these gates hold the boundary
+// on both lanes against the serial rust oracle.
+// ---------------------------------------------------------------------------
+
+/// the equilibrium-air two-temperature lane with a reservoir at the west
+/// edge: the conserved march has to match the serial oracle, and the edge
+/// cell has to move, or the gate would pass on a boundary that does
+/// nothing.
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_2t_reservoir_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_2t_reservoir_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_2t_reservoir_matches_rust_inner() {
+    use nufor_core::ffi_mpi::{march_2t2d_mpi, mpi_shutdown};
+    use nufor_core::park2t::{self, Park2tState};
+    let g = grid2d(48, 32, -1.0, 1.0, -1.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::ReservoirInflow {
+            pt: 1.0e5,
+            tt: 300.0,
+            gamma: 1.4,
+            gas_const: 287.05,
+        },
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let n = g.nx * g.ny;
+    let solid = vec![false; n];
+    let (st0, ev0) = twot_seed(&g);
+
+    // serial oracle: the rk2 march with the reservoir boundary, then the
+    // 2t substep on the post-march state with the march's dt.
+    let mut st_ref = st0.clone();
+    let mut park = Park2tState { e_v: ev0.clone() };
+    let mut dt_ref_last = 0.0;
+    for step_i in 0..nsteps {
+        let (dt, _) = advance2d_model_rk2(
+            &mut st_ref,
+            &g,
+            ThermoModel::EqAir { r_gas: 287.0 },
+            0.4,
+            true,
+            &bc,
+            1,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("rk2 reference step {step_i} failed: {:?}", e));
+        dt_ref_last = dt;
+        park2t::park2t_substep(&mut st_ref, &mut park, &g, 1.4, dt, &solid, false)
+            .unwrap_or_else(|e| panic!("park2t_substep step {step_i} failed: {:?}", e));
+    }
+
+    let (r, ev_out) = march_2t2d_mpi(
+        &st0,
+        &ev0,
+        &g,
+        ThermoModel::EqAir { r_gas: 287.0 },
+        &bc,
+        0.4,
+        1e30,
+        nsteps,
+        &solid,
+    )
+    .unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            mpi_shutdown();
+            return;
+        }
+    };
+    let _ = ev_out;
+
+    let (worst, wk) = worst_field_rel(&st_mpi, &st_ref, None);
+    println!(
+        "2t reservoir mpi-vs-rust worst per-field rel diff: {worst:.3e} at i={} j={}",
+        wk % g.nx,
+        wk / g.nx
+    );
+    // the reservoir has to have moved the edge from its entry value, or
+    // the gate would pass with the boundary silently transmissive.
+    let edge = st_mpi.rho[0];
+    let edge0 = st0.rho[0];
+    let moved = (edge - edge0).abs() / edge0.abs().max(1e-30);
+    println!("2t reservoir edge rho moved by {moved:.3e}");
+    mpi_report::number("twot_reservoir_worst_rel_diff", worst);
+    mpi_report::number("twot_reservoir_edge_moved", moved);
+    mpi_report::number("twot_reservoir_dt_last_serial", dt_ref_last);
+    mpi_report::number("twot_reservoir_dt_last_mpi", r.dt_last);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert!(
+        moved > 1e-6,
+        "the 2t reservoir ghost did not change the edge cell, the gate would be vacuous"
+    );
+    assert!(
+        worst <= 1.0e-10,
+        "the 2t lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    mpi_shutdown();
+}
+
+/// the perfect-gas two-temperature lane with a reservoir at the west edge:
+/// the conserved march has to match the serial oracle, and the edge cell
+/// has to move.
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_pg2t_reservoir_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_pg2t_reservoir_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_pg2t_reservoir_matches_rust_inner() {
+    let g = grid2d(48, 32, -1.0, 1.0, -1.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::ReservoirInflow {
+            pt: 1.0e5,
+            tt: 300.0,
+            gamma: 1.4,
+            gas_const: 287.05,
+        },
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let gamma = 1.4;
+    let model = ThermoModel::Perfect { gamma };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let n = g.nx * g.ny;
+    let solid = vec![false; n];
+
+    let mut st_ref = perfect_uniform_state(&g, 0.5, 20.0, 5.0e4);
+    for step_i in 0..nsteps {
+        advance2d_model_rk2(&mut st_ref, &g, model, 0.4, true, &bc, 1, None)
+            .unwrap_or_else(|e| panic!("rk2 reference step {step_i} failed: {:?}", e));
+    }
+
+    let st0 = perfect_uniform_state(&g, 0.5, 20.0, 5.0e4);
+    let ev0 = vec![0.0f64; n];
+    let (r, _ev_mpi) =
+        march_pg2t2d_mpi(&st0, &ev0, &g, model, &bc, 0.4, 1e30, nsteps, &solid).unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    let (worst, wk) = worst_field_rel(&st_mpi, &st_ref, None);
+    println!(
+        "pg2t reservoir mpi-vs-rust worst per-field rel diff: {worst:.3e} at i={} j={}",
+        wk % g.nx,
+        wk / g.nx
+    );
+    let edge = st_mpi.rho[0];
+    let edge0 = st0.rho[0];
+    let moved = (edge - edge0).abs() / edge0.abs().max(1e-30);
+    println!("pg2t reservoir edge rho moved by {moved:.3e}");
+    mpi_report::number("pg2t_reservoir_worst_rel_diff", worst);
+    mpi_report::number("pg2t_reservoir_edge_moved", moved);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert!(
+        moved > 1e-6,
+        "the pg2t reservoir ghost did not change the edge cell, the gate would be vacuous"
+    );
+    assert!(
+        worst <= 1.0e-10,
+        "the pg2t lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// the plain perfect-gas planar lane under mpi: the fortran heun march over
+// the rank slabs must match the serial rust oracle at np=1..4.
+// ---------------------------------------------------------------------------
+
+/// a uniform perfect-gas state with a seeded velocity, so the march has
+/// something to advect and the dt is not degenerate.
+fn perfect_uniform_state(g: &nufor_core::Grid2d, rho: f64, u: f64, p: f64) -> ConservedState2d {
+    let n = g.nx * g.ny;
+    let gamma = 1.4;
+    let (mx, my, e) = prim_to_cons2d(
+        &vec![rho; n],
+        &vec![u; n],
+        &vec![0.0; n],
+        &vec![p / (gamma - 1.0) + 0.5 * u * u; n],
+    )
+    .unwrap();
+    ConservedState2d {
+        rho: vec![rho; n],
+        mx,
+        my,
+        e,
+    }
+}
+
+/// the per-field relative difference between two states: each field is
+/// scaled by its own fluid-cell maximum, so a field that spans orders of
+/// magnitude does not drown the others.
+fn worst_field_rel(
+    a: &ConservedState2d,
+    b: &ConservedState2d,
+    fluid: Option<&[bool]>,
+) -> (f64, usize) {
+    let n = a.rho.len();
+    let mut scales = [0.0f64; 4];
+    for k in 0..n {
+        if let Some(m) = fluid {
+            if m[k] {
+                continue;
+            }
+        }
+        scales[0] = scales[0].max(a.rho[k].abs());
+        scales[1] = scales[1].max(a.mx[k].abs());
+        scales[2] = scales[2].max(a.my[k].abs());
+        scales[3] = scales[3].max(a.e[k].abs());
+    }
+    let s = [
+        scales[0].max(1e-30),
+        scales[1].max(1e-30),
+        scales[2].max(1e-30),
+        scales[3].max(1e-30),
+    ];
+    let mut worst = 0.0f64;
+    let mut wk = 0usize;
+    for k in 0..n {
+        if let Some(m) = fluid {
+            if m[k] {
+                continue;
+            }
+        }
+        let d = (a.rho[k] - b.rho[k]).abs()
+            / s[0]
+                .max((a.mx[k] - b.mx[k]).abs() / s[1])
+                .max((a.my[k] - b.my[k]).abs() / s[2])
+                .max((a.e[k] - b.e[k]).abs() / s[3]);
+        if d > worst {
+            worst = d;
+            wk = k;
+        }
+    }
+    (worst, wk)
+}
+
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_perfect_matches_rust_sod2d() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_perfect_matches_rust_sod2d_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_perfect_matches_rust_sod2d_inner() {
+    let g = grid2d(64, 64, -1.0, 1.0, -1.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::Transmissive,
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let gamma = 1.4;
+    let model = ThermoModel::Perfect { gamma };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+
+    // the serial rust oracle: the same heun march the perfect-gas lane runs.
+    let mut st_ref = sod_perfect_state(&g);
+    let mut dt_ref_last = 0.0;
+    for _ in 0..nsteps {
+        let (dt, _) = advance2d_model_rk2(&mut st_ref, &g, model, 0.4, true, &bc, 1, None).unwrap();
+        dt_ref_last = dt;
+    }
+
+    let n = g.nx * g.ny;
+    let solid = vec![false; n];
+    let st0 = sod_perfect_state(&g);
+    let r =
+        nufor_core::ffi_mpi::march_perfect2d_mpi(&st0, &g, model, &bc, 0.4, 1e30, nsteps, &solid)
+            .unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    let (worst, wk) = worst_field_rel(&st_mpi, &st_ref, None);
+    println!(
+        "perfect mpi-vs-rust worst per-field rel diff: {worst:.3e} at i={} j={}",
+        wk % g.nx,
+        wk / g.nx
+    );
+    println!(
+        "perfect rust dt last: {dt_ref_last:.6e}  fortran dt last: {:.6e}",
+        r.dt_last
+    );
+    mpi_report::number("perfect_worst_rel_diff", worst);
+    mpi_report::number("perfect_dt_last_serial", dt_ref_last);
+    mpi_report::number("perfect_dt_last_mpi", r.dt_last);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert!(
+        worst <= 1.0e-10,
+        "fortran perfect-gas lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_perfect_reservoir_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_perfect_reservoir_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+/// the reservoir gate: a subsonic reservoir feeds the west edge, and the
+/// ghost has to be re-derived from the edge cell's own pressure on every
+/// stage. a fixed ghost would drift away from the serial lane.
+fn mpi_perfect_reservoir_matches_rust_inner() {
+    let g = grid2d(48, 32, -1.0, 1.0, -1.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::ReservoirInflow {
+            pt: 1.0e5,
+            tt: 300.0,
+            gamma: 1.4,
+            gas_const: 287.05,
+        },
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let gamma = 1.4;
+    let model = ThermoModel::Perfect { gamma };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+
+    // the serial oracle starts from a state that leaves the reservoir.
+    let n = g.nx * g.ny;
+    let mut st_ref = perfect_uniform_state(&g, 0.5, 20.0, 5.0e4);
+    for _ in 0..nsteps {
+        advance2d_model_rk2(&mut st_ref, &g, model, 0.4, true, &bc, 1, None).unwrap();
+    }
+
+    let st0 = perfect_uniform_state(&g, 0.5, 20.0, 5.0e4);
+    let solid = vec![false; n];
+    let r =
+        nufor_core::ffi_mpi::march_perfect2d_mpi(&st0, &g, model, &bc, 0.4, 1e30, nsteps, &solid)
+            .unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    let (worst, wk) = worst_field_rel(&st_mpi, &st_ref, None);
+    println!(
+        "perfect reservoir mpi-vs-rust worst per-field rel diff: {worst:.3e} at i={} j={}",
+        wk % g.nx,
+        wk / g.nx
+    );
+    // the reservoir has to have moved the edge from its entry value,
+    // otherwise the gate would pass with the ghost silently disabled.
+    let edge = st_mpi.rho[0];
+    let edge0 = st0.rho[0];
+    let moved = (edge - edge0).abs() / edge0.abs().max(1e-30);
+    println!("perfect reservoir edge rho moved by {moved:.3e}");
+    assert!(
+        moved > 1e-6,
+        "the reservoir ghost did not change the edge cell, the gate would be vacuous"
+    );
+    mpi_report::number("perfect_reservoir_worst_rel_diff", worst);
+    mpi_report::number("perfect_reservoir_edge_moved", moved);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert!(
+        worst <= 1.0e-10,
+        "fortran perfect-gas reservoir lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
+/// the eqair reservoir gate: a subsonic reservoir feeds the west edge, and
+/// the ghost has to be re-derived from the edge cell's own closure value on
+/// every stage. the eqair lane reconstructs internal energy per mass, so
+/// the reservoir expands against that value rather than a pressure.
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_eqair_reservoir_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_eqair_reservoir_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_eqair_reservoir_matches_rust_inner() {
+    let g = grid2d(48, 32, -1.0, 1.0, -1.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::ReservoirInflow {
+            pt: 1.0e5,
+            tt: 300.0,
+            gamma: 1.4,
+            gas_const: 287.05,
+        },
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let model = ThermoModel::EqAir { r_gas: 287.0 };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+
+    let n = g.nx * g.ny;
+    let mut st_ref = uniform_eqair_state(&g, 0.5, 20.0, 5.0e4);
+    for _ in 0..nsteps {
+        advance2d_model_rk2(&mut st_ref, &g, model, 0.4, true, &bc, 1, None).unwrap();
+    }
+
+    let st0 = uniform_eqair_state(&g, 0.5, 20.0, 5.0e4);
+    let solid = vec![false; n];
+    let r = march_euler2d_mpi(&st0, &g, model, &bc, 0.4, 1e30, nsteps, &solid).unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    let (worst, wk) = worst_field_rel(&st_mpi, &st_ref, None);
+    println!(
+        "eqair reservoir mpi-vs-rust worst per-field rel diff: {worst:.3e} at i={} j={}",
+        wk % g.nx,
+        wk / g.nx
+    );
+    // the reservoir has to have moved the edge from its entry value,
+    // otherwise the gate would pass with the ghost silently disabled.
+    let edge = st_mpi.rho[0];
+    let edge0 = st0.rho[0];
+    let moved = (edge - edge0).abs() / edge0.abs().max(1e-30);
+    println!("eqair reservoir edge rho moved by {moved:.3e}");
+    assert!(
+        moved > 1e-6,
+        "the eqair reservoir ghost did not change the edge cell, the gate would be vacuous"
+    );
+    mpi_report::number("eqair_reservoir_worst_rel_diff", worst);
+    mpi_report::number("eqair_reservoir_edge_moved", moved);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert!(
+        worst <= 1.0e-10,
+        "fortran eqair reservoir lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
+/// the body-mask gate for the plain perfect-gas lane: a static capsule
+/// splits the domain, so the solid mask has to survive the rank seams
+/// and the march has to match the serial oracle over the fluid cells.
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_perfect_body_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_perfect_body_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_perfect_body_matches_rust_inner() {
+    let g = grid2d(64, 48, -1.0, 1.0, -1.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::Transmissive,
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let gamma = 1.4;
+    let model = ThermoModel::Perfect { gamma };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+
+    // a static capsule crossing the middle of the domain.
+    let dist = |x: f64, y: f64| ((x - 0.15).powi(2) + (y - 0.1).powi(2)).sqrt() - 0.22;
+    let band = 1.5 * g.dx.max(g.dy);
+    let cache = nufor_core::body_cache(&g, &dist, band);
+    let solid = cache.mask.clone();
+
+    // the serial oracle marches over the same mask, with the wall
+    // closure the body needs.
+    let pd = std::sync::Arc::new(dist);
+    let dist_ref = move |x: f64, y: f64| pd(x, y);
+    let mut st_ref = sod_perfect_state(&g);
+    for _ in 0..nsteps {
+        advance2d_model_rk2(&mut st_ref, &g, model, 0.4, true, &bc, 1, Some(&dist_ref)).unwrap();
+    }
+
+    let st0 = sod_perfect_state(&g);
+    let r =
+        nufor_core::ffi_mpi::march_perfect2d_mpi(&st0, &g, model, &bc, 0.4, 1e30, nsteps, &solid)
+            .unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    // the body cells are excluded: the solid mask is restored from the
+    // entry state, so only the fluid cells carry the march.
+    let (worst, wk) = worst_field_rel(&st_mpi, &st_ref, Some(&solid));
+    let nsolid = solid.iter().filter(|s| **s).count();
+    println!(
+        "perfect body mpi-vs-rust worst per-field rel diff: {worst:.3e} at i={} j={} (solid cells {nsolid})",
+        wk % g.nx,
+        wk / g.nx
+    );
+    assert!(
+        nsolid > 0,
+        "the body mask was empty, the gate would be vacuous"
+    );
+    mpi_report::number("perfect_body_worst_rel_diff", worst);
+    mpi_report::number("perfect_body_solid_cells", nsolid as f64);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert!(
+        worst <= 1.0e-10,
+        "fortran perfect-gas body lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
+/// the cross-rank byte-identity dump for the plain perfect-gas lane: the
+/// gathered state at np=1 and at np=4 must be byte-identical, because the
+/// rank seam only moves the halo, never the arithmetic.
+#[test]
+#[ignore] // run under mpirun, one world size per run
+fn mpi_perfect_np_bit_identity_dump() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_perfect_np_bit_identity_dump_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_perfect_np_bit_identity_dump_inner() {
+    use nufor_core::ffi_mpi::mpi_rank;
+    let g = grid2d(64, 64, -1.0, 1.0, -1.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::ReservoirInflow {
+            pt: 1.0e5,
+            tt: 300.0,
+            gamma: 1.4,
+            gas_const: 287.05,
+        },
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let gamma = 1.4;
+    let model = ThermoModel::Perfect { gamma };
+    let n = g.nx * g.ny;
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let st0 = perfect_uniform_state(&g, 0.5, 20.0, 5.0e4);
+    let solid = vec![false; n];
+    let r =
+        nufor_core::ffi_mpi::march_perfect2d_mpi(&st0, &g, model, &bc, 0.4, 1e30, nsteps, &solid)
+            .unwrap();
+    let st = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+    // rank 0 writes the gathered bytes at every world size, tagged with
+    // the world size, so the runner can compare the files byte for byte.
+    if mpi_rank().unwrap_or(1) == 0 {
+        let mut bytes: Vec<u8> = Vec::with_capacity(4 * n * 8);
+        for f in [&st.rho, &st.mx, &st.my, &st.e] {
+            for v in f {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let dir = std::env::var("NUFOUR_PERFECT_DUMP_DIR").unwrap_or_else(|_| "/tmp".to_string());
+        let path = format!("{dir}/nufor_perfect_np{}.bin", mpi_report::world_size());
+        std::fs::write(&path, &bytes).expect("write the gathered dump");
+        let sum: u64 = bytes.iter().map(|b| *b as u64).sum();
+        println!(
+            "perfect np dump: {path} bytes={} byte_sum={sum}",
+            bytes.len()
+        );
+        mpi_report::number("perfect_np_bytes", bytes.len() as f64);
+        mpi_report::integer("perfect_np_world_size", mpi_report::world_size());
+        mpi_report::flush();
+    }
+    mpi_report::fence();
+    nufor_core::ffi_mpi::mpi_shutdown();
 }
 
 // ---------------------------------------------------------------------------
@@ -2707,8 +3395,8 @@ fn mpi_comb_np1_matches_rust_serial_inner() {
                 let _ = nufor_core::combustion_march::advance2d_combustion_axi(
                     &mut s1, &mut cb1, &g, 0.4, muscl_ref, &bc, 1, None,
                 );
-                for i in 0..g.nx {
-                    println!("RR {:3} {:.8E}", i, s1.mx[i]);
+                for (i, mx) in s1.mx.iter().take(g.nx).enumerate() {
+                    println!("RR {:3} {:.8E}", i, mx);
                 }
             }
             println!("SERIAL rk2 returned dt={rdt:.17e}");
@@ -2964,8 +3652,8 @@ fn mpi_np1_sa_body_matches_rust_inner() {
         .unwrap();
         // advance_turb is body-unaware (no solid parameter), so freeze solid
         // cells to the seed here to mirror the fortran euler stage's solid masking
-        for k in 0..n {
-            if mask[k] {
+        for (k, &is_solid) in mask.iter().enumerate().take(n) {
+            if is_solid {
                 st_ref.rho[k] = seed_ref.rho[k];
                 st_ref.mx[k] = seed_ref.mx[k];
                 st_ref.my[k] = seed_ref.my[k];
@@ -3122,8 +3810,14 @@ fn mpi_np1_sa_body_matches_rust_inner() {
     mpi_report::integer("sa_body_worst_cell_j", (worst_k / g.nx) as i64);
     mpi_report::number("sa_body_worst_off_body_rel_diff", worst_off_body);
     mpi_report::text("sa_body_worst_off_body_field", worst_off_body_field);
-    mpi_report::integer("sa_body_worst_off_body_cell_i", (worst_off_body_k % g.nx) as i64);
-    mpi_report::integer("sa_body_worst_off_body_cell_j", (worst_off_body_k / g.nx) as i64);
+    mpi_report::integer(
+        "sa_body_worst_off_body_cell_i",
+        (worst_off_body_k % g.nx) as i64,
+    );
+    mpi_report::integer(
+        "sa_body_worst_off_body_cell_j",
+        (worst_off_body_k / g.nx) as i64,
+    );
     mpi_report::number("sa_body_worst_far_field_rel_diff", worst_far);
     mpi_report::text("sa_body_worst_far_field_name", worst_far_field);
     mpi_report::integer("sa_body_worst_far_cell_i", (worst_far_k % g.nx) as i64);

@@ -1054,10 +1054,15 @@ pub fn add_viscous_cells_mu(
     let y_c1 = g.centers_y[g.nx];
     let y_c_n = g.centers_y[(g.ny - 1) * g.nx];
     let y_c_nm1 = g.centers_y[(g.ny - 2) * g.nx];
-    for i in 0..nx {
+    // one column of the y-face viscous flux, including the two domain-edge
+    // wall faces. the column writes only its own ny+1 slots of the three
+    // column-major face arrays, so disjoint columns never share a cache line
+    // of state and the arithmetic is the serial loop's, term for term.
+    let y_col = |i: usize, li: usize, gx: &mut [f64], gy: &mut [f64], ge: &mut [f64]| {
+        let base = li * (ny + 1);
         for f in 1..ny {
             let (a, b) = (idx(i, f - 1), idx(i, f));
-            let k = i * (ny + 1) + f;
+            let k = base + f;
             if has_body && (is_solid(i, f - 1) || is_solid(i, f)) {
                 // body wall face along y: same one-sided wall treatment as
                 // the x loop, normal along y.
@@ -1075,9 +1080,9 @@ pub fn add_viscous_cells_mu(
                     &coeffs,
                     wall_temperature,
                 );
-                gym_x[k] = txy;
-                gym_y[k] = tyy;
-                gye[k] = q_wall;
+                gx[k] = txy;
+                gy[k] = tyy;
+                ge[k] = q_wall;
                 continue;
             }
             let cy_a = g.centers_y[a];
@@ -1093,9 +1098,9 @@ pub fn add_viscous_cells_mu(
             );
             let mu_face = 0.5 * (mu_cell(a) + mu_cell(b));
             let (_, txy, tyy, _, qy) = face_flux_split(&gf, mu_face, mu_t, a, b, &coeffs);
-            gym_x[k] = txy;
-            gym_y[k] = tyy;
-            gye[k] = gf.u * txy + gf.v * tyy + qy;
+            gx[k] = txy;
+            gy[k] = tyy;
+            ge[k] = gf.u * txy + gf.v * tyy + qy;
         }
         // bottom face f=0: no-slip walls shear the flow; other bcs free-slip.
         if matches!(bc.south, crate::solver2d::Bc2d::NoSlipWall) {
@@ -1113,9 +1118,9 @@ pub fn add_viscous_cells_mu(
                     mu_f * wall_shear_deriv(v[a], v[b], g.faces_y[0], y_c0, y_c1),
                 )
             };
-            let k = i * (ny + 1);
-            gym_x[k] = txy;
-            gym_y[k] = tyy;
+            let k = base;
+            gx[k] = txy;
+            gy[k] = tyy;
             // wall heat flux: conductor into the isothermal wall, or 0
             // for the adiabatic recovery temperature (the zero-gradient
             // padding already makes free walls adiabatic).
@@ -1138,7 +1143,7 @@ pub fn add_viscous_cells_mu(
                 };
                 q_wall = mu_f * coeffs.kappa * dtdn;
             }
-            gye[k] = u[a] * txy + v[a] * tyy + q_wall;
+            ge[k] = u[a] * txy + v[a] * tyy + q_wall;
         }
         // top face f=ny. the outward normal is -y, so the shear the wall
         // exerts enters the flux difference with the opposite sign.
@@ -1159,9 +1164,9 @@ pub fn add_viscous_cells_mu(
                     -mu_f * wall_shear_deriv(v[a], v[b], g.faces_y[ny], y_c_n, y_c_nm1),
                 )
             };
-            let k = i * (ny + 1) + ny;
-            gym_x[k] = -txy;
-            gym_y[k] = -tyy;
+            let k = base + ny;
+            gx[k] = -txy;
+            gy[k] = -tyy;
             let mut q_wall = 0.0;
             if wall_temperature > 0.0 {
                 let t0 = t[idx(i, ny - 1)];
@@ -1181,8 +1186,40 @@ pub fn add_viscous_cells_mu(
                 };
                 q_wall = -mu_f * coeffs.kappa * dtdn;
             }
-            gye[k] = -(u[a] * txy + v[a] * tyy + q_wall);
+            ge[k] = -(u[a] * txy + v[a] * tyy + q_wall);
         }
+    };
+    let ythreads = if nthreads <= 1 || nx < 2 {
+        1
+    } else {
+        nthreads.min(nx)
+    };
+    if ythreads == 1 {
+        for i in 0..nx {
+            y_col(i, i, &mut gym_x, &mut gym_y, &mut gye);
+        }
+    } else {
+        // each thread owns a contiguous block of columns; the face arrays are
+        // column-major, so the block is a contiguous, disjoint slice.
+        let chunk = nx.div_ceil(ythreads);
+        let stride = chunk * (ny + 1);
+        let y_col_ref = &y_col;
+        std::thread::scope(|sc| {
+            let zipped = gym_x
+                .chunks_mut(stride)
+                .zip(gym_y.chunks_mut(stride))
+                .zip(gye.chunks_mut(stride))
+                .enumerate();
+            for (ci, ((gx, gy), ge)) in zipped {
+                sc.spawn(move || {
+                    let i0 = ci * chunk;
+                    let i1 = (i0 + chunk).min(nx);
+                    for i in i0..i1 {
+                        y_col_ref(i, i - i0, &mut *gx, &mut *gy, &mut *ge);
+                    }
+                });
+            }
+        });
     }
     for (j, &dyw) in dys_w.iter().enumerate() {
         for (i, &dxw) in dxs_w.iter().enumerate() {
@@ -1319,7 +1356,7 @@ pub fn advance2d_sa_rk2(
         Some(ctx1),
         crate::solver2d::TimeControl::Global(dt1),
     )?;
-    advance_turb(&mut t1, &s1, g, bc, dt1, None)?;
+    advance_turb(&mut t1, &s1, g, bc, dt1, None, 1)?;
     // stage 2 from the stage-1 state (heun's second evaluation).
     let (dt2, _) = advance2d_capped(&mut s1, g, gamma, cfl, muscl, bc, dt_cap)?;
     let mu_t1b = mu_t_of(&t1, &s1.rho);
@@ -1337,7 +1374,7 @@ pub fn advance2d_sa_rk2(
         Some(ctx2),
         crate::solver2d::TimeControl::Global(dt2),
     )?;
-    advance_turb(&mut t1, &s1, g, bc, dt2, None)?;
+    advance_turb(&mut t1, &s1, g, bc, dt2, None, 1)?;
     // heun average of the original and the twice-advanced state.
     for k in 0..n {
         state.rho[k] = 0.5 * state.rho[k] + 0.5 * s1.rho[k];
@@ -1474,7 +1511,7 @@ pub fn advance2d_sa_lts(
         Some(ctx1),
         crate::solver2d::TimeControl::Local(&dts),
     )?;
-    advance_turb(&mut t1, &s1, g, bc, dt1, Some(&dts))?;
+    advance_turb(&mut t1, &s1, g, bc, dt1, Some(&dts), 1)?;
     // stage 2 from the stage-1 state.
     let dts2 = local_dts(&s1, &t1, g, gamma, cfl);
     let (dt2, _) =
@@ -1494,7 +1531,7 @@ pub fn advance2d_sa_lts(
         Some(ctx2),
         crate::solver2d::TimeControl::Local(&dts2),
     )?;
-    advance_turb(&mut t1, &s1, g, bc, dt2, Some(&dts2))?;
+    advance_turb(&mut t1, &s1, g, bc, dt2, Some(&dts2), 1)?;
     // heun average of the original and the twice-advanced state.
     for k in 0..n {
         state.rho[k] = 0.5 * state.rho[k] + 0.5 * s1.rho[k];

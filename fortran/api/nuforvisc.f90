@@ -186,16 +186,27 @@ contains
 
   ! per-cell molecular viscosity, direct-read route (fused_state_mu):
   ! t from the cea table at (rho, e), then sutherland.
-  subroutine lam_mu_slab(rho, ein, nx_l, ny_, mu0, t0_ref, s_par, mu_out)
-    integer, intent(in) :: nx_l, ny_
-    real(DP), intent(in) :: rho(nx_l+4, ny_), ein(nx_l+4, ny_)
-    real(DP), intent(in) :: mu0, t0_ref, s_par
+  subroutine lam_mu_slab(rho, mx, my, e, nx_l, ny_, mu0, t0_ref, s_par, closure, gamma, mu_out)
+    integer, intent(in) :: nx_l, ny_, closure
+    real(DP), intent(in) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
+                            my(nx_l+4, ny_), e(nx_l+4, ny_)
+    real(DP), intent(in) :: mu0, t0_ref, s_par, gamma
     real(DP), intent(out) :: mu_out(nx_l+4, ny_)
-    real(DP) :: tt
+    real(DP) :: tt, r, pp, u, v, ein
     integer :: i, j
     do j = 1, ny_
       do i = 1, nx_l+4
-        call cea_t_at(rho(i,j), ein(i,j), tt)
+        u = mx(i,j) / max(rho(i,j), 1.0e-12_DP)
+        v = my(i,j) / max(rho(i,j), 1.0e-12_DP)
+        ein = e(i,j) / max(rho(i,j), 1.0e-12_DP) &
+            - 0.5_DP * (u**2 + v**2)
+        if (closure == 0) then
+          call cea_t_at(rho(i,j), ein, tt)
+        else
+          r = max(rho(i,j), 1.0e-12_DP)
+          pp = (gamma - 1.0_DP) * r * ein
+          tt = pp / (r * 287.05_DP)
+        end if
         tt = max(tt, 1.0_DP)
         mu_out(i,j) = mu0 * (tt / t0_ref)**1.5_DP * (t0_ref + s_par) / (tt + s_par)
       end do
@@ -216,9 +227,9 @@ contains
   ! caller's eddy pass (empty flag = laminar).
   subroutine viscous_add_slab2(rho, mx, my, e, nx_l, ny_, dx, dy, dt, &
                                mu_cells, mu_t, has_turb, mu0, t0_ref, s_par, &
-                               pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
+                               pr, pr_t, tw, gamma, r_gas, closure, bc_s, bc_n, &
                                west_dom, east_dom, solid_mask, nranks)
-   integer, intent(in) :: nx_l, ny_, nranks
+   integer, intent(in) :: nx_l, ny_, nranks, closure
    real(DP), intent(inout) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
                               my(nx_l+4, ny_), e(nx_l+4, ny_)
    real(DP), intent(in) :: dx, dy, dt
@@ -232,14 +243,18 @@ contains
     real(DP), allocatable :: u(:,:), v(:,:), tt(:,:)
     real(DP), allocatable :: u2(:,:), v2(:,:), t2(:,:)
     real(DP), allocatable :: fxv(:,:,:), fyv(:,:,:), gu(:,:,:)
-    real(DP) :: ein, kap, kap_t, dtdn, q_wall
+    real(DP) :: ein, kap, kap_t, dtdn, q_wall, r, pp
     real(DP) :: gux, guy, gvx, gvy, gtx, gty
     real(DP) :: muf, mu_tf, divw, txx, txy, tyy, q, uf, vf, dudx, dvdx, dudy, dvdy
     integer :: i, j, f, k
     logical :: west, east, south, north
 
     if (mu0 <= 0.0_DP) return
-    kap = gamma * r_gas / ((gamma - 1.0_DP) * pr)
+    if (closure == 0) then
+      kap = gamma * r_gas / ((gamma - 1.0_DP) * pr)
+    else
+      kap = gamma / ((gamma - 1.0_DP) * pr)
+    end if
     kap_t = gamma / ((gamma - 1.0_DP) * pr_t)
 
     allocate(u(nx_l+4, ny_), v(nx_l+4, ny_), tt(nx_l+4, ny_))
@@ -254,7 +269,13 @@ contains
         v(i,j) = my(i,j) / max(rho(i,j), 1.0e-12_DP)
         ein = e(i,j) / max(rho(i,j), 1.0e-12_DP) &
             - 0.5_DP * (u(i,j)**2 + v(i,j)**2)
-        call cea_t_at(rho(i,j), ein, tt(i,j))
+        if (closure == 0) then
+          call cea_t_at(rho(i,j), ein, tt(i,j))
+        else
+          r = max(rho(i,j), 1.0e-12_DP)
+          pp = (gamma - 1.0_DP) * r * ein
+          tt(i,j) = pp / (r * 287.05_DP)
+        end if
         tt(i,j) = max(tt(i,j), 1.0_DP)
       end do
     end do

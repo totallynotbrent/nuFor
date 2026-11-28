@@ -48,33 +48,43 @@ contains
   ! thermo::pressure + thermo::temperature): p from the table at the
   ! cell's (rho, e), then 24 log-e bisection iterations recover the
   ! e whose p matches, then t from that e, then sutherland.
-  subroutine sa_mu_slab(rho, ein, nx_l, ny_, mu0, t0_ref, s_par, mu_out)
-    integer, intent(in) :: nx_l, ny_
-    real(DP), intent(in) :: rho(nx_l+4, ny_), ein(nx_l+4, ny_)
-    real(DP), intent(in) :: mu0, t0_ref, s_par
+  subroutine sa_mu_slab(rho, mx, my, e, nx_l, ny_, mu0, t0_ref, s_par, closure, gamma, mu_out)
+    integer, intent(in) :: nx_l, ny_, closure
+    real(DP), intent(in) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
+                            my(nx_l+4, ny_), e(nx_l+4, ny_)
+    real(DP), intent(in) :: mu0, t0_ref, s_par, gamma
     real(DP), intent(out) :: mu_out(nx_l+4, ny_)
     real(DP) :: pp, tt, target_p, lo, hi, mid, emid, p_mid, best_e, r
+    real(DP) :: u, v, ein
     integer :: i, j, it
     do j = 1, ny_
       do i = 1, nx_l+4
         r = max(rho(i,j), 1.0e-12_DP)
-        call cea_pt_at(r, ein(i,j), pp)
-        target_p = max(pp, 1.0e-3_DP)
-        lo = 0.005_DP
-        hi = 9.5_DP
-        best_e = 1.0_DP
-        do it = 1, 24
-          mid = 0.5_DP * (lo + hi)
-          emid = 10.0_DP**mid
-          call cea_pt_at(r, emid, p_mid)
-          if (p_mid < target_p) then
-            lo = mid
-          else
-            hi = mid
-          end if
-          best_e = emid
-        end do
-        call cea_t_at(r, best_e, tt)
+        u = mx(i,j) / r
+        v = my(i,j) / r
+        ein = e(i,j) / r - 0.5_DP * (u**2 + v**2)
+        if (closure == 0) then
+          call cea_pt_at(r, ein, pp)
+          target_p = max(pp, 1.0e-3_DP)
+          lo = 0.005_DP
+          hi = 9.5_DP
+          best_e = 1.0_DP
+          do it = 1, 24
+            mid = 0.5_DP * (lo + hi)
+            emid = 10.0_DP**mid
+            call cea_pt_at(r, emid, p_mid)
+            if (p_mid < target_p) then
+              lo = mid
+            else
+              hi = mid
+            end if
+            best_e = emid
+          end do
+          call cea_t_at(r, best_e, tt)
+        else
+          pp = (gamma - 1.0_DP) * r * ein
+          tt = pp / (r * 287.05_DP)
+        end if
         tt = max(tt, 1.0_DP)
         mu_out(i,j) = mu0 * (tt / t0_ref)**1.5_DP * (t0_ref + s_par) / (tt + s_par)
       end do
@@ -84,15 +94,21 @@ contains
 
   ! eddy viscosity per padded cell: mu_t = rho nu_tilde fv1(chi),
   ! chi = nu_tilde / (mu/rho) — sa.rs eddy_viscosity op order.
-  subroutine eddy_mu_t_slab(nt, rho, mu_lam, nx_l, ny_, mu_t_out)
-    integer, intent(in) :: nx_l, ny_
+  subroutine eddy_mu_t_slab(nt, rho, mu_lam, mu_cells, nx_l, ny_, closure, mu_t_out)
+    integer, intent(in) :: nx_l, ny_, closure
     real(DP), intent(in) :: nt(nx_l+4, ny_), rho(nx_l+4, ny_), mu_lam
+    real(DP), intent(in) :: mu_cells(nx_l+4, ny_)
     real(DP), intent(out) :: mu_t_out(nx_l+4, ny_)
-    real(DP) :: chi_v, c3
+    real(DP) :: chi_v, c3, mu_c
     integer :: i, j
     do j = 1, ny_
       do i = 1, nx_l+4
-        chi_v = nt(i,j) / (mu_lam / max(rho(i,j), 1.0e-12_DP))
+        if (closure == 0) then
+          mu_c = mu_lam
+        else
+          mu_c = mu_cells(i,j)
+        end if
+        chi_v = nt(i,j) / (mu_c / max(rho(i,j), 1.0e-12_DP))
         c3 = chi_v * chi_v * chi_v
         mu_t_out(i,j) = rho(i,j) * nt(i,j) * c3 / (c3 + CV1_SA*CV1_SA*CV1_SA)
       end do
@@ -111,18 +127,18 @@ contains
   ! (divided by rho), the domain-edge faces are single-sided on the
   ! mean-flow velocity exactly as the rust f==0 / f==nx branches.
   subroutine sa_transport_slab(nt, rho, u, v, dd, nx_l, ny_, dx, dy, dt, &
-                               mu_lam, bc_s, bc_n)
-    integer, intent(in) :: nx_l, ny_
+                               mu_lam, mu_cells, bc_s, bc_n, closure)
+    integer, intent(in) :: nx_l, ny_, bc_s, bc_n, closure
     real(DP), intent(inout) :: nt(nx_l+4, ny_)
     real(DP), intent(in) :: rho(nx_l+4, ny_), u(nx_l+4, ny_), v(nx_l+4, ny_)
     real(DP), intent(in) :: dd(nx_l, ny_)
     real(DP), intent(in) :: dx, dy, dt, mu_lam
-    integer, intent(in) :: bc_s, bc_n
+    real(DP), intent(in) :: mu_cells(nx_l+4, ny_)
     real(DP), allocatable :: pnt(:,:), up(:,:), vp(:,:)
     real(DP) :: nt_c, nu_c, src, rhs, s_vort
     real(DP) :: adv_x_w, adv_x_e, adv_y_s, adv_y_n
     real(DP) :: dif_x_w, dif_x_e, dif_y_s, dif_y_n
-    real(DP) :: rho_f, v_f, u_f, nu_f, nt_f, nt_up
+    real(DP) :: rho_f, v_f, u_f, nu_f, nt_f, nt_up, mu_c, mu_f
     real(DP) :: left, right, below, above
     real(DP) :: gx, gy, cb2_term
     real(DP) :: s_tilde, rr, prod, destr
@@ -171,7 +187,12 @@ contains
         c = i
         jp = j + 1
         nt_c = nt(c,j)
-        nu_c = mu_lam / max(rho(c,j), 1.0e-12_DP)
+        if (closure == 0) then
+          mu_c = mu_lam
+        else
+          mu_c = mu_cells(c,j)
+        end if
+        nu_c = mu_c / max(rho(c,j), 1.0e-12_DP)
 
         ! west x face (between cols c-1 | c)
         left = pnt(c-1,jp); right = pnt(c,jp)
@@ -180,7 +201,12 @@ contains
         nt_up = merge(left, right, u_f >= 0.0_DP)
         adv_x_w = rho_f * u_f * nt_up
         nt_f = 0.5_DP * (left + right)
-        nu_f = mu_lam / max(rho_f, 1.0e-12_DP)
+        if (closure == 0) then
+          mu_f = mu_lam
+        else
+          mu_f = 0.5_DP * (mu_cells(c-1,j) + mu_cells(c,j))
+        end if
+        nu_f = mu_f / max(rho_f, 1.0e-12_DP)
         dif_x_w = (nu_f + nt_f) / SIGMA_SA * (right - left) / dx
 
         ! east x face (between cols c | c+1)
@@ -190,7 +216,12 @@ contains
         nt_up = merge(left, right, u_f >= 0.0_DP)
         adv_x_e = rho_f * u_f * nt_up
         nt_f = 0.5_DP * (left + right)
-        nu_f = mu_lam / max(rho_f, 1.0e-12_DP)
+        if (closure == 0) then
+          mu_f = mu_lam
+        else
+          mu_f = 0.5_DP * (mu_cells(c-1,j) + mu_cells(c,j))
+        end if
+        nu_f = mu_f / max(rho_f, 1.0e-12_DP)
         dif_x_e = (nu_f + nt_f) / SIGMA_SA * (right - left) / dx
 
         ! south y face (between rows j-1 | j); the domain-edge face is
@@ -206,7 +237,12 @@ contains
         nt_up = merge(below, above, v_f >= 0.0_DP)
         adv_y_s = rho_f * v_f * nt_up
         nt_f = 0.5_DP * (below + above)
-        nu_f = mu_lam / max(rho_f, 1.0e-12_DP)
+        if (closure == 0) then
+          mu_f = mu_lam
+        else
+          mu_f = 0.5_DP * (mu_cells(c-1,j) + mu_cells(c,j))
+        end if
+        nu_f = mu_f / max(rho_f, 1.0e-12_DP)
         dif_y_s = (nu_f + nt_f) / SIGMA_SA * (above - below) / dy
 
         ! north y face (between rows j | j+1)
@@ -220,7 +256,12 @@ contains
         nt_up = merge(below, above, v_f >= 0.0_DP)
         adv_y_n = rho_f * v_f * nt_up
         nt_f = 0.5_DP * (below + above)
-        nu_f = mu_lam / max(rho_f, 1.0e-12_DP)
+        if (closure == 0) then
+          mu_f = mu_lam
+        else
+          mu_f = 0.5_DP * (mu_cells(c-1,j) + mu_cells(c,j))
+        end if
+        nu_f = mu_f / max(rho_f, 1.0e-12_DP)
         dif_y_n = (nu_f + nt_f) / SIGMA_SA * (above - below) / dy
 
         ! conservative flux differences: advection out minus in,

@@ -35,6 +35,37 @@ contains
   end subroutine
 
 
+  ! the eqair reservoir ghost for one domain edge (boundary code 5).
+  !
+  ! the eqair lane reconstructs internal energy per mass, so the edge
+  ! cell's closure value is not a pressure: read as one, the ghost's
+  ! density and inflow speed belong to no physical state, and the
+  ! expansion speed collapses to zero, so the reservoir feeds nothing.
+  !
+  ! the ghost keeps the edge cell's own density and internal energy, and
+  ! the reservoir supplies only the expansion speed: the tank state
+  ! expanded isentropically down to the edge cell's pressure. the ghost
+  ! is rebuilt on every stage, so it tracks the march instead of freezing
+  ! at the setup state.
+  !
+  ! the expansion speed becomes the ghost's velocity and the reservoir
+  ! carries no tangential velocity, so the ghost's other velocity slot is
+  ! zero on every side.
+  subroutine eqair_res_ghost(rho_edge, ein_edge, p_edge, vals, rho_g, u_g, c_g)
+    real(DP), intent(in) :: rho_edge, ein_edge, p_edge, vals(5)
+    real(DP), intent(out) :: rho_g, u_g, c_g
+    real(DP) :: p_loc, g, gas_const, cp, pr, t_loc, tt, pt
+    pt = vals(1); tt = vals(2); g = vals(3); gas_const = vals(4)
+    cp = g * gas_const / (g - 1.0_DP)
+    p_loc = max(p_edge, 1.0e-9_DP)
+    pr = min(max(p_loc / pt, 1.0e-9_DP), 1.0_DP)
+    t_loc = tt * pr ** ((g - 1.0_DP) / g)
+    rho_g = rho_edge
+    u_g = sqrt(max(2.0_DP * cp * (tt - t_loc), 0.0_DP))
+    c_g = ein_edge
+  end subroutine eqair_res_ghost
+
+
   ! the whole x-flux sweep for one row: muscl over the padded strip with the
   ! 2-ghost layout, tgas1 face p/a, hllc per face. outputs fx(4, nx_l+3)
   ! where fx(:,k,j) is the face between local cols k+1 and k+2 (i.e. global
@@ -53,12 +84,28 @@ contains
     real(DP) :: pad(MAXN)
     real(DP) :: eip(MAXN)
     real(DP) :: dm, dp_, fm, fmx, fmy, fe
+    real(DP) :: res_rho_w, res_u_w, res_c_w, res_rho_e, res_u_e, res_c_e
+    logical :: res_w, res_e
     integer :: i, f, var
 
     ! van leer slopes over the padded strip (d(f) for the cell at pad(f+1)),
     ! then rust face_states: fl(f)=pad(f+1)+0.5*d(f-1) from the left cell,
     ! fr(f)=pad(f+2)-0.5*d(f) from the right cell, boundary faces take the
     ! ghost/extrapolated endpoint directly.
+    ! the reservoir ghosts for this row: the west ghost expands from the
+    ! west edge cell's own closure value, the east ghost from the east
+    ! edge cell's.
+    res_w = (bc_w == 5)
+    res_e = (bc_e == 5)
+    if (res_w) then
+      call eqair_res_ghost(rho_in(3,j), ein(3,j), p(3,j), bc_vals(1,1), &
+                           res_rho_w, res_u_w, res_c_w)
+    end if
+    if (res_e) then
+      call eqair_res_ghost(rho_in(nx_l+2,j), ein(nx_l+2,j), p(nx_l+2,j), &
+                           bc_vals(1,2), res_rho_e, res_u_e, res_c_e)
+    end if
+
     do var = 1, 4
       do i = 1, nx_l+4
         select case (var)
@@ -69,10 +116,28 @@ contains
         end select
       end do
       if (d%west_domain_edge) then
-        call bc_ghost(var, bc_w, bc_vals(1,1), nx_l+2, pad, 0)
+        if (res_w) then
+          select case (var)
+          case (1); pad(1) = res_rho_w; pad(2) = res_rho_w
+          case (2); pad(1) = res_u_w;   pad(2) = res_u_w
+          case (3); pad(1) = 0.0_DP;    pad(2) = 0.0_DP
+          case default; pad(1) = p(3,j); pad(2) = p(3,j)
+          end select
+        else
+          call bc_ghost(var, bc_w, bc_vals(1,1), nx_l+2, pad, 0)
+        end if
       end if
       if (d%east_domain_edge) then
-        call bc_ghost(var, bc_e, bc_vals(1,2), nx_l+2, pad, 1)
+        if (res_e) then
+          select case (var)
+          case (1); pad(nx_l+3) = res_rho_e; pad(nx_l+4) = res_rho_e
+          case (2); pad(nx_l+3) = res_u_e;   pad(nx_l+4) = res_u_e
+          case (3); pad(nx_l+3) = 0.0_DP;    pad(nx_l+4) = 0.0_DP
+          case default; pad(nx_l+3) = p(nx_l+2,j); pad(nx_l+4) = p(nx_l+2,j)
+          end select
+        else
+          call bc_ghost(var, bc_e, bc_vals(1,2), nx_l+2, pad, 1)
+        end if
       end if
       do i = 1, nx_l+2
         dm = pad(i+1) - pad(i)
@@ -115,9 +180,17 @@ contains
       eip(1) = bc_vals(5,1)
       eip(2) = bc_vals(5,1)
     end if
+    if (d%west_domain_edge .and. res_w) then
+      eip(1) = res_c_w
+      eip(2) = res_c_w
+    end if
     if (d%east_domain_edge .and. bc_e == 1) then
       eip(nx_l+3) = bc_vals(5,2)
       eip(nx_l+4) = bc_vals(5,2)
+    end if
+    if (d%east_domain_edge .and. res_e) then
+      eip(nx_l+3) = res_c_e
+      eip(nx_l+4) = res_c_e
     end if
     do i = 1, nx_l+2
       dm = eip(i+1) - eip(i)

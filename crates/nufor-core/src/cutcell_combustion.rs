@@ -1251,8 +1251,8 @@ mod tests {
         let g = crate::grid2d::grid2d(nx, ny, 0.0, 0.1, 0.0, 0.08).expect("the grid");
         let n = nx * ny;
         let cut = AxiCutGeom::from_sdf(&|_x: f64, y: f64| y + 1.0, &g);
-        for k in 0..n {
-            assert!((cut.vol[k] - 1.0).abs() < 1.0e-12, "cell {k} is not full");
+        for (k, &vol) in cut.vol.iter().enumerate().take(n) {
+            assert!((vol - 1.0).abs() < 1.0e-12, "cell {k} is not full");
         }
         let mut a = ConservedState2d {
             rho: vec![1.4; n],
@@ -1293,11 +1293,10 @@ mod tests {
         let g2 = crate::grid2d::grid2d(12, 10, 0.0, 0.12, 0.0, 0.1).expect("the grid");
         let wall_x = 0.067f64;
         let geom = AxiCutGeom::from_sdf(&move |x: f64, _y: f64| wall_x - x, &g2);
-        for k in 0..g2.nx * g2.ny {
+        for &vol in geom.vol.iter().take(g2.nx * g2.ny) {
             assert!(
-                (0.0..=1.0).contains(&geom.vol[k]),
-                "contract 2: a volume fraction escaped zero to one: {}",
-                geom.vol[k]
+                (0.0..=1.0).contains(&vol),
+                "contract 2: a volume fraction escaped zero to one: {vol}"
             );
         }
         for j in 0..geom.ny {
@@ -1556,11 +1555,10 @@ mod tests {
         let n = nx * ny;
         // a wall far below the domain: every cell is wholly fluid.
         let cut = AxiCutGeom::from_sdf(&|_x: f64, y: f64| y + 1.0, &g);
-        for k in 0..n {
+        for (k, &vol) in cut.vol.iter().enumerate().take(n) {
             assert!(
-                (cut.vol[k] - 1.0).abs() < 1.0e-12,
-                "cell {k} is not fully fluid: {}",
-                cut.vol[k]
+                (vol - 1.0).abs() < 1.0e-12,
+                "cell {k} is not fully fluid: {vol}"
             );
         }
 

@@ -218,8 +218,8 @@ fn ogrid_capsule_pole_stays_physical() {
         advance2d_axi_curv(&mut st, &g, model, 0.4, fs).unwrap();
     }
     // no floor hits anywhere
-    for k in 0..n {
-        assert!(st.rho[k] > 1e-5, "floor hit at cell {k}: rho={}", st.rho[k]);
+    for (k, &rho_k) in st.rho.iter().enumerate().take(n) {
+        assert!(rho_k > 1e-5, "floor hit at cell {k}: rho={rho_k}");
     }
     // the stagnation corner compressed, the outer row did not
     assert!(

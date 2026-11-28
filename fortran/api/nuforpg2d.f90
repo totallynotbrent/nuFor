@@ -36,6 +36,31 @@ contains
     end do
   end subroutine pg_primitives
 
+  ! reservoir inflow ghost primitive derived from the interior edge pressure.
+  subroutine pg_reservoir_primitive(p_edge, vals, side, var, value)
+    real(DP), intent(in) :: p_edge, vals(5,4)
+    integer, intent(in) :: side, var
+    real(DP), intent(out) :: value
+    real(DP) :: pt, tt, g, gas_const, cp, p_loc, pr, t_loc, rho_loc, u_loc
+
+    pt = vals(1,side)
+    tt = vals(2,side)
+    g = vals(3,side)
+    gas_const = vals(4,side)
+    cp = g * gas_const / (g - 1.0_DP)
+    p_loc = max(p_edge, 1.0e-9_DP)
+    pr = min(max(p_loc / pt, 1.0e-9_DP), 1.0_DP)
+    t_loc = tt * pr**((g - 1.0_DP) / g)
+    rho_loc = p_loc / (gas_const * max(t_loc, 1.0_DP))
+    u_loc = sqrt(max(2.0_DP * cp * (tt - t_loc), 0.0_DP))
+    select case (var)
+    case (1); value = rho_loc
+    case (2); value = u_loc
+    case (3); value = 0.0_DP
+    case (4); value = p_loc
+    end select
+  end subroutine pg_reservoir_primitive
+
   ! one forward-euler stage on the padded slab: muscl (van leer) on
   ! rho/u/v/p, hllc per face, conservative update of the interior.
   subroutine pg2d_stage(rho_in, mx_in, my_in, e_in, nx_l, ny_, &
@@ -61,6 +86,7 @@ contains
     real(DP) :: pad(MAXN), sl(MAXN), fl(MAXN), fr(MAXN)
     real(DP) :: al, ar, fm, fmx, fmy, fe
     integer :: i, j, f, var
+    real(DP) :: ghost_val
 
     allocate(u(nx_l+4, ny_), v(nx_l+4, ny_), p(nx_l+4, ny_), a(nx_l+4, ny_))
     allocate(fx(4, nx_l+2, ny_), fy(4, nx_l, ny_+1))
@@ -78,10 +104,22 @@ contains
           end select
         end do
         if (d%west_domain_edge) then
-          call bc_ghost(var, bc_w, bc_vals(1,1), nx_l+2, pad, 0)
+          if (bc_w == 5) then
+            call pg_reservoir_primitive(p(3,j), bc_vals, 1, var, ghost_val)
+            pad(1) = ghost_val
+            pad(2) = ghost_val
+          else
+            call bc_ghost(var, bc_w, bc_vals(1,1), nx_l+2, pad, 0)
+          end if
         end if
         if (d%east_domain_edge) then
-          call bc_ghost(var, bc_e, bc_vals(1,2), nx_l+2, pad, 1)
+          if (bc_e == 5) then
+            call pg_reservoir_primitive(p(nx_l+2,j), bc_vals, 2, var, ghost_val)
+            pad(nx_l+3) = ghost_val
+            pad(nx_l+4) = ghost_val
+          else
+            call bc_ghost(var, bc_e, bc_vals(1,2), nx_l+2, pad, 1)
+          end if
         end if
         do i = 1, nx_l+2
           sl(i) = vanleer(pad(i+1) - pad(i), pad(i+2) - pad(i+1))
@@ -150,6 +188,9 @@ contains
         end do
         select case (bc_s)
         case (1); pad(1) = bc_vals(var,3)
+        case (5)
+          call pg_reservoir_primitive(p(i,1), bc_vals, 3, var, ghost_val)
+          pad(1) = ghost_val
         case (3)
           if (var == 3) then; pad(1) = -pad(2); else; pad(1) = pad(2); end if
         case (4)
@@ -158,6 +199,9 @@ contains
         end select
         select case (bc_n)
         case (1); pad(ny_+2) = bc_vals(var,4)
+        case (5)
+          call pg_reservoir_primitive(p(i,ny_), bc_vals, 4, var, ghost_val)
+          pad(ny_+2) = ghost_val
         case (3)
           if (var == 3) then; pad(ny_+2) = -pad(ny_+1); else; pad(ny_+2) = pad(ny_+1); end if
         case (4)

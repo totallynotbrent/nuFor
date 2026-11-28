@@ -5,7 +5,76 @@
 //! against the fits themselves, so a transcription slip in any block
 //! shifts a value out of its band.
 
-use nufor_core::{eqair_pressure, eqair_sound};
+use nufor_core::{eqair_energy, eqair_pressure, eqair_sound};
+
+/// the (rho, p) -> e inversion has to return the state the case asked for:
+/// pushing the answer back through the closure must reproduce the pressure.
+/// covers every density region, the cold branch and the hot fit blocks.
+#[test]
+fn eqair_energy_inversion_round_trips_pressure() {
+    // the shipped eqair cases, sea-level air, and the dense cold states the
+    // mpi gates seed from.
+    let cases: [(f64, f64); 12] = [
+        (0.00468, 320.0),
+        (0.019, 1234.0),
+        (0.01, 685.0),
+        (0.00474, 341.0),
+        (0.00335, 248.0),
+        (0.004, 287.0),
+        (1.363e-5, 0.89),
+        (1.225, 101325.0),
+        (1.292, 101325.0),
+        (0.5, 5.0e4),
+        (1.0, 1000.0),
+        (0.4095, 1000.0),
+    ];
+    for (rho, p) in cases {
+        let e = eqair_energy(&[rho], &[p]).unwrap()[0];
+        let back = eqair_pressure(&[rho], &[e]).unwrap()[0];
+        let rel = (back - p).abs() / p;
+        assert!(
+            rel < 1e-9,
+            "inversion round trip failed at rho={rho} p={p}: e={e:.10e} gives p={back:.10e} (rel {rel:.3e})"
+        );
+    }
+}
+
+/// hot states: pick the energy inside each region's own fit window, take the
+/// pressure the closure reports, and require the inversion to recover the
+/// energy. the fit's pressure is not monotone past each region's last break,
+/// so the inversion has to find the root on the rising branch.
+#[test]
+fn eqair_energy_inversion_recovers_hot_states() {
+    for (y, z) in [
+        (-6.0, 2.5),
+        (-3.0, 2.0),
+        (-1.0, 1.5),
+        (0.0, 1.5),
+        (-2.0, 0.9),
+    ] {
+        let rho = 1.292 * 10_f64.powf(y);
+        let e = 78408.4 * 10_f64.powf(z);
+        let p = eqair_pressure(&[rho], &[e]).unwrap()[0];
+        let got = eqair_energy(&[rho], &[p]).unwrap()[0];
+        let rel = (got - e).abs() / e;
+        assert!(
+            rel < 1e-9,
+            "hot inversion failed at Y={y} Z={z}: p={p:.10e} gives e={got:.10e}, want {e:.10e} (rel {rel:.3e})"
+        );
+    }
+}
+
+/// sea-level air: the inverted internal energy is the caloric truth, not an
+/// artifact of the search bracket.
+#[test]
+fn eqair_energy_inversion_matches_sea_level_caloric_truth() {
+    let e = eqair_energy(&[1.225], &[101325.0]).unwrap()[0];
+    let truth = 718.0 * 288.0;
+    assert!(
+        (e - truth).abs() / truth < 5e-3,
+        "sea-level inversion gave e = {e:.6e}, caloric truth {truth:.6e}"
+    );
+}
 
 /// cold air at sea level reproduces the perfect-gas answer to 0.5%.
 #[test]

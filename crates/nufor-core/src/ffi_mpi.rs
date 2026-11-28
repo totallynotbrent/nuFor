@@ -198,6 +198,32 @@ extern "C" {
         dt_out: *mut f64,
         ierr: *mut i32,
     );
+    fn nfor_mpi_step_pg(
+        rho: *const f64,
+        mx: *const f64,
+        my: *const f64,
+        e: *const f64,
+        nloc: i32,
+        nx_l: i32,
+        ny: i32,
+        dx: f64,
+        dy: f64,
+        gamma: f64,
+        cfl: f64,
+        dt_cap: f64,
+        bc_w: i32,
+        bc_e: i32,
+        bc_s: i32,
+        bc_n: i32,
+        bc_vals: *const f64,
+        solid: *const i32,
+        rho2: *mut f64,
+        mx2: *mut f64,
+        my2: *mut f64,
+        e2: *mut f64,
+        dt_out: *mut f64,
+        ierr: *mut i32,
+    );
     fn nfor_mpi_gather(
         rho: *const f64,
         mx: *const f64,
@@ -601,13 +627,20 @@ pub fn march_euler2d_mpi(
             SlipWall => (3, [0.0; 5]),
             NoSlipWall => (4, [0.0; 5]),
             ProfileInflow { .. } => (1, [0.0; 5]),
-            // the reservoir inflow and the subsonic back-pressure outflow
+            // the reservoir inflow expands to the edge cell's own closure
+            // value, so the ghost follows the march. the payload carries
+            // the reservoir's stagnation state.
+            ReservoirInflow {
+                pt,
+                tt,
+                gamma,
+                gas_const,
+            } => (5, [*pt, *tt, *gamma, *gas_const, 0.0]),
+            // the real-gas reservoir and the subsonic back-pressure outflow
             // are rust-lane bcs (the nozzle case marches the axi lane in
             // rust); a fortran-marched case that carries them falls back
             // to the transmissive ghost until the mpi lane learns them.
-            ReservoirInflow { .. } | ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => {
-                (0, [0.0; 5])
-            }
+            ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => (0, [0.0; 5]),
         }
     };
     let (bw, bvw) = bc_code(&bc.west);
@@ -789,13 +822,20 @@ pub fn march_viscous2d_mpi(
             SlipWall => (3, [0.0; 5]),
             NoSlipWall => (4, [0.0; 5]),
             ProfileInflow { .. } => (1, [0.0; 5]),
-            // the reservoir inflow and the subsonic back-pressure outflow
+            // the reservoir inflow expands to the edge cell's own closure
+            // value, so the ghost follows the march. the payload carries
+            // the reservoir's stagnation state.
+            ReservoirInflow {
+                pt,
+                tt,
+                gamma,
+                gas_const,
+            } => (5, [*pt, *tt, *gamma, *gas_const, 0.0]),
+            // the real-gas reservoir and the subsonic back-pressure outflow
             // are rust-lane bcs (the nozzle case marches the axi lane in
             // rust); a fortran-marched case that carries them falls back
             // to the transmissive ghost until the mpi lane learns them.
-            ReservoirInflow { .. } | ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => {
-                (0, [0.0; 5])
-            }
+            ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => (0, [0.0; 5]),
         }
     };
     let (bw, bvw) = bc_code(&bc.west);
@@ -985,13 +1025,20 @@ pub fn march_rans2d_mpi(
             SlipWall => (3, [0.0; 5]),
             NoSlipWall => (4, [0.0; 5]),
             ProfileInflow { .. } => (1, [0.0; 5]),
-            // the reservoir inflow and the subsonic back-pressure outflow
+            // the reservoir inflow expands to the edge cell's own closure
+            // value, so the ghost follows the march. the payload carries
+            // the reservoir's stagnation state.
+            ReservoirInflow {
+                pt,
+                tt,
+                gamma,
+                gas_const,
+            } => (5, [*pt, *tt, *gamma, *gas_const, 0.0]),
+            // the real-gas reservoir and the subsonic back-pressure outflow
             // are rust-lane bcs (the nozzle case marches the axi lane in
             // rust); a fortran-marched case that carries them falls back
             // to the transmissive ghost until the mpi lane learns them.
-            ReservoirInflow { .. } | ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => {
-                (0, [0.0; 5])
-            }
+            ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => (0, [0.0; 5]),
         }
     };
     let (bw, bvw) = bc_code(&bc.west);
@@ -1218,9 +1265,16 @@ pub fn march_2t2d_mpi(
             SlipWall => (3, [0.0; 5]),
             NoSlipWall => (4, [0.0; 5]),
             ProfileInflow { .. } => (1, [0.0; 5]),
-            ReservoirInflow { .. } | ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => {
-                (0, [0.0; 5])
-            }
+            // the reservoir inflow expands to the edge cell's own closure
+            // value, so the ghost follows the march. the payload carries
+            // the reservoir's stagnation state.
+            ReservoirInflow {
+                pt,
+                tt,
+                gamma,
+                gas_const,
+            } => (5, [*pt, *tt, *gamma, *gas_const, 0.0]),
+            ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => (0, [0.0; 5]),
         }
     };
     let (bw, bvw) = bc_code(&bc.west);
@@ -1402,9 +1456,16 @@ pub fn march_pg2t2d_mpi(
             SlipWall => (3, [0.0; 5]),
             NoSlipWall => (4, [0.0; 5]),
             ProfileInflow { .. } => (1, [0.0; 5]),
-            ReservoirInflow { .. } | ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => {
-                (0, [0.0; 5])
-            }
+            // the reservoir inflow expands to the edge cell's own
+            // pressure, so the ghost follows the march. the payload
+            // carries the reservoir's stagnation state.
+            ReservoirInflow {
+                pt,
+                tt,
+                gamma,
+                gas_const,
+            } => (5, [*pt, *tt, *gamma, *gas_const, 0.0]),
+            ReservoirInflowRealGas { .. } | SubsonicOutflow { .. } => (0, [0.0; 5]),
         }
     };
     let (bw, bvw) = bc_code(&bc.west);
@@ -1518,6 +1579,194 @@ pub fn march_pg2t2d_mpi(
         },
         ev_out,
     ))
+}
+
+/// the boundary codes and imposed states for the plain perfect-gas
+/// planar lane, in the side order the fortran surface reads: west,
+/// east, south, north.
+///
+/// code 5 is the reservoir inflow. it carries the reservoir state in
+/// the side's payload slots: (pt, tt, gamma, gas_const) in 1..4, with
+/// slot 5 unused. the fortran kernel expands the reservoir to the
+/// edge cell's own pressure, so the ghost follows the state.
+pub fn perfect_boundary_codes(bc: &Boundaries2d) -> ([i32; 4], [[f64; 5]; 4]) {
+    use crate::solver2d::Bc2d::*;
+    let one = |b: &crate::solver2d::Bc2d| -> (i32, [f64; 5]) {
+        match b {
+            Transmissive | SupersonicOutflow => (0, [0.0; 5]),
+            SupersonicInflow { rho, u, v, p, .. } => (1, [*rho, *u, *v, *p, 0.0]),
+            SlipWall => (3, [0.0; 5]),
+            NoSlipWall => (4, [0.0; 5]),
+            ProfileInflow { .. } => (1, [0.0; 5]),
+            SubsonicOutflow { .. } => (0, [0.0; 5]),
+            ReservoirInflow {
+                pt,
+                tt,
+                gamma,
+                gas_const,
+            } => (5, [*pt, *tt, *gamma, *gas_const, 0.0]),
+            ReservoirInflowRealGas { .. } => (0, [0.0; 5]),
+        }
+    };
+    let (bw, bvw) = one(&bc.west);
+    let (be, bve) = one(&bc.east);
+    let (bs, bvs) = one(&bc.south);
+    let (bn, bvn) = one(&bc.north);
+    ([bw, be, bs, bn], [bvw, bve, bvs, bvn])
+}
+
+/// the plain perfect-gas planar mpi march: the heun step over this
+/// rank's slab, with the reservoir ghost rebuilt inside the kernel
+/// from the current edge pressure.
+///
+/// the closure is the perfect-gas one, so the reconstructed variable
+/// is the pressure and the lane's gamma is the boundary's own gamma.
+#[allow(clippy::too_many_arguments)]
+pub fn march_perfect2d_mpi(
+    state0: &ConservedState2d,
+    g: &Grid2d,
+    model: ThermoModel,
+    bc: &Boundaries2d,
+    cfl: f64,
+    final_time: f64,
+    max_steps: usize,
+    solid: &[bool],
+) -> Result<MpiMarchResult, Error> {
+    let gamma = match model {
+        ThermoModel::Perfect { gamma } => gamma,
+        _ => return Err(Error::InvalidArgs),
+    };
+    let n = g.nx * g.ny;
+    if solid.len() != n || state0.rho.len() != n {
+        return Err(Error::InvalidArgs);
+    }
+    MpiSession::new()?;
+    let (rank, i0, nx_local_i) = MpiSession::case_init(g.nx, g.ny)?;
+    let nx_local = nx_local_i as usize;
+    let nl = nx_local * g.ny;
+
+    let mut rho_l = vec![0.0f64; nl];
+    let mut mx_l = vec![0.0f64; nl];
+    let mut my_l = vec![0.0f64; nl];
+    let mut e_l = vec![0.0f64; nl];
+    for j in 0..g.ny {
+        for i in 0..nx_local {
+            let k_src = j * g.nx + i0 as usize + i;
+            let k_dst = j * nx_local + i;
+            rho_l[k_dst] = state0.rho[k_src];
+            mx_l[k_dst] = state0.mx[k_src];
+            my_l[k_dst] = state0.my[k_src];
+            e_l[k_dst] = state0.e[k_src];
+        }
+    }
+    let solid_i32: Vec<i32> = {
+        let mut s = vec![0i32; nl];
+        for j in 0..g.ny {
+            for i in 0..nx_local {
+                s[j * nx_local + i] = solid[j * g.nx + i0 as usize + i] as i32;
+            }
+        }
+        s
+    };
+    let (codes, vals) = perfect_boundary_codes(bc);
+    let [bw, be, bs, bn] = codes;
+    let bc_vals = [vals[0], vals[1], vals[2], vals[3]].concat();
+
+    let dt_cap = final_time;
+    let mut t: f64 = 0.0;
+    let mut steps: usize = 0;
+    let mut dt_last: f64 = 0.0;
+    let wall_start = std::time::Instant::now();
+    let mut ierr: i32 = 0;
+    let mut rho2 = vec![0.0f64; nl];
+    let mut mx2 = vec![0.0f64; nl];
+    let mut my2 = vec![0.0f64; nl];
+    let mut e2 = vec![0.0f64; nl];
+
+    while t < final_time && steps < max_steps {
+        let mut dt: f64 = 0.0;
+        unsafe {
+            nfor_mpi_step_pg(
+                rho_l.as_ptr(),
+                mx_l.as_ptr(),
+                my_l.as_ptr(),
+                e_l.as_ptr(),
+                nl as i32,
+                nx_local as i32,
+                g.ny as i32,
+                g.dx,
+                g.dy,
+                gamma,
+                cfl,
+                dt_cap,
+                bw,
+                be,
+                bs,
+                bn,
+                bc_vals.as_ptr(),
+                solid_i32.as_ptr(),
+                rho2.as_mut_ptr(),
+                mx2.as_mut_ptr(),
+                my2.as_mut_ptr(),
+                e2.as_mut_ptr(),
+                &mut dt,
+                &mut ierr,
+            );
+        }
+        if ierr != 0 {
+            return Err(Error::InvalidArgs);
+        }
+        std::mem::swap(&mut rho_l, &mut rho2);
+        std::mem::swap(&mut mx_l, &mut mx2);
+        std::mem::swap(&mut my_l, &mut my2);
+        std::mem::swap(&mut e_l, &mut e2);
+        t += dt;
+        dt_last = dt;
+        steps += 1;
+    }
+    let wall = wall_start.elapsed().as_secs_f64();
+
+    let mut gathered = vec![0.0f64; 4 * n];
+    unsafe {
+        nfor_mpi_gather(
+            rho_l.as_ptr(),
+            mx_l.as_ptr(),
+            my_l.as_ptr(),
+            e_l.as_ptr(),
+            nl as i32,
+            g.nx as i32,
+            g.ny as i32,
+            gathered.as_mut_ptr(),
+            &mut ierr,
+        );
+    }
+    if ierr != 0 {
+        return Err(Error::InvalidArgs);
+    }
+    let state = if rank == 0 {
+        let mut st = ConservedState2d {
+            rho: vec![0.0; n],
+            mx: vec![0.0; n],
+            my: vec![0.0; n],
+            e: vec![0.0; n],
+        };
+        for k in 0..n {
+            st.rho[k] = gathered[k * 4];
+            st.mx[k] = gathered[k * 4 + 1];
+            st.my[k] = gathered[k * 4 + 2];
+            st.e[k] = gathered[k * 4 + 3];
+        }
+        Some(st)
+    } else {
+        None
+    };
+    Ok(MpiMarchResult {
+        state,
+        steps,
+        time: t,
+        wall,
+        dt_last,
+    })
 }
 
 /// the boundary codes and imposed states for the park5 march, in the

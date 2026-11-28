@@ -382,7 +382,7 @@ contains
     ! the step-entry state, so the bound uses the same temperatures the
     ! serial lane saw. rho_min allreduced across ranks.
     call primitive_ein(rin, min_, myin, ein, nx_l, ny_, u1, v1, ein1)
-    call lam_mu_slab(rin, ein1, nx_l, ny_, mu0, t0_ref, s_par, mu_c)
+    call lam_mu_slab(rin, min_, myin, ein, nx_l, ny_, mu0, t0_ref, s_par, 0, gamma, mu_c)
     ! exchange mu on ghost columns so body-wall faces at slab seams read
     ! fresh neighbor mu (entry-state convention, matches serial lane which
     ! evaluates mu at step entry on all cells). without this, a fluid cell
@@ -402,12 +402,20 @@ contains
                           bc_w, bc_e, bc_s, bc_n, bc_vals, sl, &
                           r1, m1, my1, e1, dt1, 1)
     call halo_exchange_cons(r1, m1, my1, e1, nx_l, ny_)
+    call reseed_edge_ghosts(r1, nx_l, ny_)
+    call reseed_edge_ghosts(m1, nx_l, ny_)
+    call reseed_edge_ghosts(my1, nx_l, ny_)
+    call reseed_edge_ghosts(e1, nx_l, ny_)
     call viscous_add_slab2(r1, m1, my1, e1, nx_l, ny_, dx, dy, dt1, &
                            mu_c, mu_c, .false., mu0, t0_ref, s_par, &
-                           pr, pr, tw, gamma, r_gas, bc_s, bc_n, &
+                           pr, pr, tw, gamma, r_gas, 0, bc_s, bc_n, &
                            g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
                            sl, g_decomp%nranks)
     call halo_exchange_cons(r1, m1, my1, e1, nx_l, ny_)
+    call reseed_edge_ghosts(r1, nx_l, ny_)
+    call reseed_edge_ghosts(m1, nx_l, ny_)
+    call reseed_edge_ghosts(my1, nx_l, ny_)
+    call reseed_edge_ghosts(e1, nx_l, ny_)
     ! stage 2: euler + viscous from the stage-1 state
     call euler2d_step_rk2(r1, m1, my1, e1, nx_l, ny_, &
                           dx, dy, gamma, cfl, dt_cap_v, g_decomp, &
@@ -416,7 +424,7 @@ contains
     call halo_exchange_cons(r2, m2, my2_, e2_, nx_l, ny_)
     call viscous_add_slab2(r2, m2, my2_, e2_, nx_l, ny_, dx, dy, dt2, &
                            mu_c, mu_c, .false., mu0, t0_ref, s_par, &
-                           pr, pr, tw, gamma, r_gas, bc_s, bc_n, &
+                           pr, pr, tw, gamma, r_gas, 0, bc_s, bc_n, &
                            g_decomp%west_domain_edge, g_decomp%east_domain_edge, &
                            sl, g_decomp%nranks)
 
@@ -521,7 +529,7 @@ contains
     ! ---- stage 1 ----
     ! mu_cells at the step-entry state (bisection route)
     call primitive_ein(rin, min_, myin, ein, nx_l, ny_, u1, v1, ein1)
-    call sa_mu_slab(rin, ein1, nx_l, ny_, mu0, t0_ref, s_par, mu_c)
+    call sa_mu_slab(rin, min_, myin, ein, nx_l, ny_, mu0, t0_ref, s_par, 0, gamma, mu_c)
     call euler2d_step_rk2(rin, min_, myin, ein, nx_l, ny_, &
                           dx, dy, gamma, cfl, dt_cap_sa, g_decomp, &
                           bc_w, bc_e, bc_s, bc_n, bc_vals, sl, &
@@ -532,11 +540,11 @@ contains
     call reseed_edge_ghosts(m1, nx_l, ny_)
     call reseed_edge_ghosts(my1, nx_l, ny_)
     call reseed_edge_ghosts(e1, nx_l, ny_)
-    call eddy_mu_t_slab(ntin, r1, mu0, nx_l, ny_, mu_t1)
+    call eddy_mu_t_slab(ntin, r1, mu0, mu_c, nx_l, ny_, 0, mu_t1)
     call halo_exchange_plane(mu_c, nx_l, ny_)
     call viscous_add_slab2(r1, m1, my1, e1, nx_l, ny_, dx, dy, dt1, &
                            mu_c, mu_t1, .true., mu0, t0_ref, s_par, &
-                           pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
+                           pr, pr_t, tw, gamma, r_gas, 0, bc_s, bc_n, &
                            g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
                            sl, g_decomp%nranks)
     call halo_exchange_cons(r1, m1, my1, e1, nx_l, ny_)
@@ -548,7 +556,7 @@ contains
     call primitive_ein(r1, m1, my1, e1, nx_l, ny_, us, vs, es)
     nt1 = ntin
     call sa_transport_slab(nt1, r1, us, vs, dslab, nx_l, ny_, dx, dy, dt1, &
-                           mu0, bc_s, bc_n)
+                           mu0, mu_c, bc_s, bc_n, 0)
     call halo_exchange_nt(nt1, nx_l, ny_)
     call reseed_edge_ghosts(nt1, nx_l, ny_)
 
@@ -558,7 +566,7 @@ contains
     call reseed_edge_ghosts(my1, nx_l, ny_)
     call reseed_edge_ghosts(e1, nx_l, ny_)
     call primitive_ein(r1, m1, my1, e1, nx_l, ny_, u1, v1, ein1)
-    call sa_mu_slab(r1, ein1, nx_l, ny_, mu0, t0_ref, s_par, mu_c)
+    call sa_mu_slab(r1, m1, my1, e1, nx_l, ny_, mu0, t0_ref, s_par, 0, gamma, mu_c)
     call euler2d_step_rk2(r1, m1, my1, e1, nx_l, ny_, &
                           dx, dy, gamma, cfl, dt_cap_sa, g_decomp, &
                           bc_w, bc_e, bc_s, bc_n, bc_vals, sl, &
@@ -571,11 +579,11 @@ contains
     ! stage-2 eddy viscosity: rust's mu_t2 = mu_t_of(&t1.nu_tilde, &s1.rho)
     ! runs AFTER the stage-2 euler mutated s1, so the rho field is the
     ! post-euler r2 and the nu_tilde field is the stage-1 transported nt1.
-    call eddy_mu_t_slab(nt1, r2, mu0, nx_l, ny_, mu_t2)
+    call eddy_mu_t_slab(nt1, r2, mu0, mu_c, nx_l, ny_, 0, mu_t2)
     call halo_exchange_plane(mu_c, nx_l, ny_)
     call viscous_add_slab2(r2, m2, my2_, e2_, nx_l, ny_, dx, dy, dt2, &
                            mu_c, mu_t2, .true., mu0, t0_ref, s_par, &
-                           pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
+                           pr, pr_t, tw, gamma, r_gas, 0, bc_s, bc_n, &
                            g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
                            sl, g_decomp%nranks)
     call halo_exchange_cons(r2, m2, my2_, e2_, nx_l, ny_)
@@ -586,7 +594,7 @@ contains
     call primitive_ein(r2, m2, my2_, e2_, nx_l, ny_, us, vs, es)
     nt2_ = nt1
     call sa_transport_slab(nt2_, r2, us, vs, dslab, nx_l, ny_, dx, dy, dt2, &
-                           mu0, bc_s, bc_n)
+                           mu0, mu_c, bc_s, bc_n, 0)
     call reseed_edge_ghosts(nt2_, nx_l, ny_)
     call halo_exchange_nt(nt2_, nx_l, ny_)
 

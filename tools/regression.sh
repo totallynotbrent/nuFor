@@ -36,6 +36,28 @@ else
   suites=0
 fi
 
+echo "== planar thread parity (1..8 threads) =="
+# every production planar lane must reproduce the single-thread answer bit
+# for bit at 1, 2, 4, and 8 threads.
+par_bin=$(ls -t target/debug/deps/parallel_planar-* 2>/dev/null | grep -v '\.d$' | head -1)
+if [ -z "$par_bin" ]; then
+  cargo build --tests >/dev/null 2>&1
+  par_bin=$(ls -t target/debug/deps/parallel_planar-* 2>/dev/null | grep -v '\.d$' | head -1)
+fi
+if [ -n "$par_bin" ]; then
+  for gate in model_euler_march_is_bit_identical_at_every_thread_count \
+              model_viscous_march_is_bit_identical_at_every_thread_count \
+              model_sa_march_is_bit_identical_at_every_thread_count \
+              body_masked_march_is_bit_identical_at_every_thread_count; do
+    if ! "$par_bin" --exact "$gate" --nocapture >/tmp/reg_par 2>&1; then
+      echo "FAIL: thread parity gate $gate"
+      grep -E "panicked|assert" /tmp/reg_par | head -3
+      fails=$((fails+1))
+    fi
+  done
+  echo "  thread parity gates: 4 run in their own process"
+fi
+
 echo "== mpi parity (one gate per process) =="
 # each mpi gate runs in its own process, the way the ci runs them. the
 # gates share one mpi communicator, and a process that runs them back to
@@ -51,14 +73,15 @@ fi
 if [ -n "$mpi_bin" ]; then
   for gate in mpi_np1_matches_rust_sod2d mpi_np1_matches_rust_uniform_eqair \
               mpi_np1_visc_matches_rust mpi_np1_matches_rust_capsule \
-              mpi_np1_sa_matches_rust; do
+              mpi_np1_sa_matches_rust mpi_perfect_matches_rust_sod2d \
+              mpi_perfect_reservoir_matches_rust mpi_perfect_body_matches_rust; do
     if ! "$mpi_bin" --exact "$gate" --nocapture --ignored >/tmp/reg_mpi 2>&1; then
       echo "FAIL: mpi gate $gate"
       grep -E "worst rel diff|panicked" /tmp/reg_mpi | head -3
       fails=$((fails+1))
     fi
   done
-  echo "  mpi gates: 5 run in their own process"
+  echo "  mpi gates: 8 run in their own process"
 fi
 
 echo "== case gates =="

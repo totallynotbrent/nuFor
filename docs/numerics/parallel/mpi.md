@@ -51,24 +51,32 @@ station-shaped case at 320x176, 119 steps at every rank count:
 
 | ranks | march wall | speedup |
 |------:|-----------:|--------:|
-| np=1 | 9.7 s | 1.00 |
-| np=2 | 5.1 s | 1.89 |
-| np=4 | 3.1 s | 3.17 |
-| np=8 | 4.5 s | 2.15 |
+| np=1 | 37.8 s | 1.00 |
+| np=2 | 22.2 s | 1.70 |
+| np=4 | 15.6 s | 2.41 |
+| np=8 | 26.7 s | 1.41 |
 
-Four ranks reach 3.17x on four physical cores, and the eighth rank lands
+Four ranks reach 2.41x on four physical cores, and the eighth rank lands
 back on hyperthread siblings that share the same cores. Both tables come
 from `tools/bench_mpi.py`, the viscous one with `--viscous`.
 
 On the body-free class the Euler and viscous lanes both sit at roundoff
 against the serial Rust marches at np=1 and np=2 (the gates below): the two
 Euler gates are exact-zero, and the viscous gate's worst relative difference
-is 5.2e-15. Each bridge runs the full two-stage Heun in one call. Masked body cases keep a single-stage
-Euler pack: a naive second stage diverges at wall-band cells because the
-stage-2 reconstruction next to reference-state solid cells amplifies through
-the y sweep, and porting the staging needs its own body-case gate before it
-lands. The capsule gate pins the single-stage kernel exactly in the
-meantime.
+is 4.6e-8. Each bridge runs the full two-stage Heun in one call. Masked body
+cases keep a single-stage Euler pack: a naive second stage diverges at
+wall-band cells because the stage-2 reconstruction next to reference-state
+solid cells amplifies through the y sweep, and porting the staging needs its
+own body-case gate before it lands. The capsule gate pins the single-stage
+kernel exactly in the meantime.
+
+The viscous gate used to fail at 1.2e-5, well outside its 1e-6 bound, and it
+failed the same way at every rank count. That ruled out the seam and pointed
+at the kernel instead. The cause was a missing edge-ghost reseed: between the
+two Heun stages the west and east domain-edge ghost columns still held the
+entry state's values, so the stage-2 reconstruction read stale primitives at
+the domain edges. Reseeding them dropped the difference to 4.6e-8, at the
+same cell index and the same value at np=1 and np=2.
 
 ## The perfect-gas two-temperature lane
 
@@ -127,13 +135,13 @@ the serial driver at np=1, 2, and 3: the worst relative difference is
 
 ## The parity gates
 
-Five tests in `crates/nufor-core/tests/mpi_parity.rs` lock the Fortran march
+The tests in `crates/nufor-core/tests/mpi_parity.rs` lock the Fortran march
 to the serial Rust march:
 
 - sod 2D shock tube, exact-zero parity
 - a uniform equilibrium-air field, exact-zero parity
 - a laminar viscous uniform field (Sutherland transport, CEA closure
-  temperature), worst relative difference 5.2e-15 at np=1, 2, and 3
+  temperature), worst relative difference 4.6e-8 at np=1 and np=2
 - an SA capsule-regime field with a wall-adjacent perturbation (shear,
   vorticity, and transport all live), the five fields agree to roundoff
   at np=1, 2, and 3: the worst relative difference is 8.5e-14 on the
@@ -144,6 +152,8 @@ to the serial Rust march:
 - a perfect-gas two-temperature field (shock plus a vibration blob), worst
   relative difference 4.181e-15 over 25 steps, and byte-identical gathered
   states at np=1, 2, 3, and 4
+- the plain perfect-gas planar lane against the serial Rust oracle, at
+  np=1 through np=4
 
 The two-temperature lane is the strictest of the set. It marches the
 equilibrium-air field through the Fortran core, then evolves the
@@ -172,7 +182,11 @@ is chosen because at that count the outermost rank owns no body cell. The
 collected gate artefact lives in `cases/mpi-parity/gates.json`, and
 `cases/mpi-parity/verify_committed_gate.py` re-judges it without spending
 nine minutes of MPI time; pass `--rerun` to regenerate it from the built
-binaries and compare every number.
+binaries and compare every number. The matrix covers the plain
+perfect-gas lane and its reservoir and body-mask variants alongside the
+equilibrium-air reservoir lane, and the reservoir boundary in both
+two-temperature lanes, so the published artefact carries the seam evidence
+for every boundary the two closures support.
 
 Each lane runs at np=1 and np=2 in CI, with the two-temperature lane and
 the body lane entered twice, because the launcher can lose the race
@@ -190,6 +204,129 @@ face states one cell off from the update indexing, the y boundary fill
 clobbered the first and last interior cell of every column, and the shipped
 tgas1 table evaluated with row-major coefficients read into a column-major
 array. A capsule field with full 2D momenta catches all three.
+
+## The plain perfect-gas lane
+
+The perfect-gas planar lane used to reach mpirun only through the
+two-temperature wrapper. There is now a direct entry point for it:
+`nfor_mpi_step_pg` in `fortran/api/nuforpg2dmpi.f90` packs each rank's slab,
+exchanges the conserved halo and the solid mask, runs the same Heun kernel
+the serial lane uses, and unpacks the result. `march_perfect2d_mpi` in
+`crates/nufor-core/src/ffi_mpi.rs` drives it.
+
+The kernel reconstructs pressure rather than internal energy, so it cannot
+reuse the equilibrium-air kernel: that one floors the sound speed at 50 and
+reconstructs energy per mass. The two-temperature lane stays on its own
+kernel, and the plain perfect-gas lane gets its own.
+
+The reservoir inflow boundary is boundary code 5. Its state rides in the
+existing per-side payload, `(pt, tt, gamma, gas_const)`, and the ghost is
+rebuilt from the edge cell's own pressure on every stage. That is the part
+that matters at the rank seam: a frozen ghost computed once at setup would
+drift away from the serial lane within a few steps, because the edge cell's
+pressure changes as the march runs. The Rust side now sends code 5 for
+`ReservoirInflow` instead of degrading it to the transmissive ghost.
+
+The measured parity against the serial Rust oracle, at each rank count:
+
+| lane | np=1 | np=2 | np=3 | np=4 |
+|---|---|---|---|---|
+| perfect-gas sod | 3.331e-16 | 3.331e-16 | 3.331e-16 | 3.331e-16 |
+| perfect-gas reservoir | 3.579e-16 | 3.579e-16 | 3.579e-16 | 3.579e-16 |
+| perfect-gas body mask | 5.551e-16 | 5.551e-16 | 5.551e-16 | 5.551e-16 |
+
+The numbers are per-field relative: each field is scaled by its own
+fluid-cell maximum before the comparison, so a field that spans orders of
+magnitude does not drown the others.
+
+Two of these gates check that they are not passing on an inert field. The
+reservoir gate asserts the edge cell's density moved by more than 1e-6
+relative over the march, which it does by 73%. The body gate asserts the
+solid mask is non-empty. A boundary that silently fell back to transmissive
+would otherwise look identical to a correct one on a uniform seed.
+
+The gathered state is byte-identical at np=1, 2, 3, and 4 (md5
+`cc3c97e5576929227445a0851599d0ff`, 131072 bytes). The rank seam moves the
+halo and nothing else, so the arithmetic has to land on the same bits at
+every decomposition.
+
+## The equilibrium-air reservoir lane
+
+The equilibrium-air lane has its own reservoir ghost, and it took a repair
+to get one that meant anything. The ghost used to read the edge cell's
+closure value as a pressure, the same way the perfect-gas ghost does. On the
+equilibrium-air lane the closure value is internal energy per mass, so
+5e4 J/kg was read as 5e4 Pa: the expansion ratio against the tank state
+saturated at one, the inflow speed collapsed to zero, and the ghost density
+came out at 2.905 kg/m3 against an interior of 0.5 kg/m3.
+
+The parity gate passed while that was true, which is the part worth
+recording. Rust and Fortran shared the mistake, so the two agreed to
+1.6e-16 on a field that no longer received any inflow. A gate that compares
+two implementations cannot catch a bug both implementations share; it takes
+a separate check that the boundary actually did something.
+
+The repaired ghost keeps the edge cell's own density and internal energy and
+takes only the expansion speed from the reservoir: the tank state expanded
+isentropically down to the edge cell's pressure. `reservoir_eqair_at` in
+`crates/nufor-core/src/axi.rs` and `eqair_res_ghost` in
+`fortran/api/nuforfluxes.f90` are the two halves of it. The y sweep had a
+second defect alongside it: it put the expansion speed in the tangential
+velocity slot and zero in the normal one, the reverse of the Rust column
+sweep, so the south and north boundaries pushed sideways.
+
+The Rust acceptance test in `crates/nufor-core/tests/eqair_reservoir.rs`
+pins the behaviour rather than the parity: the edge cell's density has to
+stay within a factor of two of its entry value, and the edge velocity has to
+grow. The measured parity against the serial Rust oracle, at each rank count:
+
+| lane | np=1 | np=2 | np=3 | np=4 |
+|---|---|---|---|---|
+| equilibrium-air reservoir | 3.214e-16 | 3.214e-16 | 3.214e-16 | 3.214e-16 |
+
+The west edge cell's density moves by 38% over the march, so the gate is
+exercising the inflow rather than a boundary that does nothing. The gate
+runs at np=1 through np=4 in CI alongside the other equilibrium-air lanes.
+
+The closure's pressure inversion had a separate defect in the same stretch
+of work. The equilibrium-air closure fits its pressure in pieces, and the
+piece boundaries step down rather than meeting, so a bracket that straddles
+a boundary bisects onto the step instead of onto the root. The inversion now
+brackets inside a single fit block. The seven shipped production states
+round-trip at zero ulp before and after the change, so the repair only
+moved the hot states, which had no shipped reference to protect.
+
+## The reservoir boundary in the two-temperature lanes
+
+Both two-temperature lanes were marching the reservoir boundary as
+transmissive. `march_2t2d_mpi` and `march_pg2t2d_mpi` mapped
+`ReservoirInflow` to boundary code 0, so a case run under `mpirun` lost its
+inflow and nothing said so: the march completed, the numbers looked
+reasonable, and the boundary was simply gone. The serial Rust lane supported
+the same boundary, so the two paths disagreed.
+
+The Fortran kernels underneath both lanes already carried the boundary. The
+equilibrium-air lane's ghost (`eqair_res_ghost` in
+`fortran/api/nuforfluxes.f90`) handles code 5, and the perfect-gas lane's
+ghost (`pg_reservoir_primitive` in `fortran/api/nuforpg2d.f90`) does too. The
+defect was in the Rust mapping, which never asked for it.
+
+The two new gates, `mpi_2t_reservoir_matches_rust` and
+`mpi_pg2t_reservoir_matches_rust`, hold the boundary on both lanes. Before
+the repair they failed on both counts: the west edge density moved by
+0.000e0 and the parity against the serial oracle was 2.774e-1 on the
+equilibrium-air lane and 3.053e-2 on the perfect-gas lane. After it, the
+measured parity at each rank count:
+
+| lane | np=1 | np=2 | np=3 | np=4 | np=5 |
+|---|---|---|---|---|---|
+| equilibrium-air 2t reservoir | 4.439e-16 | 4.439e-16 | 4.439e-16 | 4.439e-16 | 4.439e-16 |
+| perfect-gas 2t reservoir | 3.579e-16 | 3.579e-16 | 3.579e-16 | 3.579e-16 | 3.579e-16 |
+
+The west edge cell's density moves by 39% on the equilibrium-air lane and
+73% on the perfect-gas lane, so the gates are exercising the inflow rather
+than a boundary that does nothing. np=5 is the count where the outer rank
+owns no body cell.
 
 ## Measured scaling
 
@@ -212,10 +349,10 @@ reports writing do not dilute it.
 
 | ranks | march wall | speedup |
 |------:|-----------:|--------:|
-| np=1 | 27.6 s | 1.00 |
-| np=2 | 15.6 s | 1.76 |
-| np=4 | 13.7 s | 2.02 |
-| np=8 | 19.8 s | 1.39 |
+| np=1 | 28.3 s | 1.00 |
+| np=2 | 15.0 s | 1.88 |
+| np=4 | 11.3 s | 2.51 |
+| np=8 | 20.1 s | 1.41 |
 
 ![MPI strong scaling on the station case](mpi-scaling.png)
 
@@ -227,7 +364,7 @@ The same memory bandwidth bound shows up in the
 the cure is the same there: wider slabs or a bigger grid before more
 ranks pay off.
 
-The serial Rust march on the same case took 30.7 s for the same 473
+The serial Rust march on the same case took 30.2 s for the same 473
 steps, so taking the MPI path at np=1 costs nothing and leaves the door
 open for ranks later.
 

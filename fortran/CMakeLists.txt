@@ -59,6 +59,7 @@ if(MPI_Fortran_FOUND)
     api/nuformpipark5.f90
     api/nuforpg2d.f90
     api/nuforpg2tmpi.f90
+    api/nuforpg2dmpi.f90
     api/nuforcombconst.f90
     api/nuforcomb.f90
     api/nuforcombmpi.f90
@@ -93,6 +94,7 @@ else()
     api/nuformpipark5.f90
     api/nuforpg2d.f90
     api/nuforpg2tmpi.f90
+    api/nuforpg2dmpi.f90
     api/nuforcombconst.f90
     api/nuforcomb.f90
     api/nuforcombmpi.f90

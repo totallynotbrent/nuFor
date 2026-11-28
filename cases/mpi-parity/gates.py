@@ -16,6 +16,10 @@ those measurements state:
   plane included,
 - the viscous, sa and capsule-body lanes stay inside the roundoff
   tolerance their own assertions use,
+- the plain perfect-gas lane matches the serial oracle, and its
+  reservoir ghost and solid mask both survive the rank seams,
+- the equilibrium-air reservoir lane matches the serial oracle and the
+  reservoir really moves the edge cell,
 - the multi-field gather reassembles every plane exactly,
 - a split march resumed from a restart file reproduces the
   uninterrupted march exactly, at every rank count, on both the sa
@@ -67,6 +71,22 @@ SPECIES_LANE = "mpipark5"
 # the advective species march: the distributed park5 march must reproduce
 # the serial cartesian oracle bit for bit at every rank count.
 ADVECTIVE_SPECIES_LANE = "mpipark5adv"
+
+# the plain perfect-gas planar lane and its two seam-sensitive variants:
+# the reservoir ghost and the solid mask both have to cross the rank
+# boundary intact.
+PERFECT_LANE = "perfect"
+PERFECT_RESERVOIR_LANE = "perfect_reservoir"
+PERFECT_BODY_LANE = "perfect_body"
+
+# the equilibrium-air reservoir lane: the ghost is re-derived from the
+# edge cell on every stage, so the rank seam has to carry that state.
+EQAIR_RESERVOIR_LANE = "eqair_reservoir"
+
+# the reservoir boundary in the two-temperature lanes: both of them used
+# to march the boundary as transmissive.
+TWOT_RESERVOIR_LANE = "twot_reservoir"
+PG2T_RESERVOIR_LANE = "pg2t_reservoir"
 
 # a run that overruns this is a seam deadlock, not a slow machine.
 RUN_TIMEOUT_S = 180
@@ -216,6 +236,12 @@ def main():
         "gather": "mpi_gather_nf_fields_reassembles_exactly",
         SPECIES_LANE: "mpi_mpipark5_carrier_seam_and_gather",
         ADVECTIVE_SPECIES_LANE: "mpi_mpipark5_march_matches_serial",
+        PERFECT_LANE: "mpi_perfect_matches_rust_sod2d",
+        PERFECT_RESERVOIR_LANE: "mpi_perfect_reservoir_matches_rust",
+        PERFECT_BODY_LANE: "mpi_perfect_body_matches_rust",
+        EQAIR_RESERVOIR_LANE: "mpi_eqair_reservoir_matches_rust",
+        TWOT_RESERVOIR_LANE: "mpi_2t_reservoir_matches_rust",
+        PG2T_RESERVOIR_LANE: "mpi_pg2t_reservoir_matches_rust",
     }
     results = {}
     try:
@@ -344,6 +370,69 @@ def main():
                 adv["measured"].get("mpipark5_march_worst_composition_change", 0.0)
             )
             > 1.0e-6,
+        )
+        perfect = results[f"{PERFECT_LANE}_np{np_value}"]
+        check(
+            f"perfect_lane_matches_the_serial_oracle_at_np{np_value}",
+            perfect["passed"]
+            and float(perfect["measured"].get("perfect_worst_rel_diff", 1.0)) <= 1.0e-10,
+        )
+        perfect_res = results[f"{PERFECT_RESERVOIR_LANE}_np{np_value}"]
+        check(
+            f"perfect_reservoir_matches_the_serial_oracle_at_np{np_value}",
+            perfect_res["passed"]
+            and float(
+                perfect_res["measured"].get("perfect_reservoir_worst_rel_diff", 1.0)
+            )
+            <= 1.0e-10,
+        )
+        check(
+            f"perfect_reservoir_actually_moves_the_edge_at_np{np_value}",
+            float(perfect_res["measured"].get("perfect_reservoir_edge_moved", 0.0)) > 1.0e-6,
+        )
+        perfect_body = results[f"{PERFECT_BODY_LANE}_np{np_value}"]
+        check(
+            f"perfect_body_matches_the_serial_oracle_at_np{np_value}",
+            perfect_body["passed"]
+            and float(perfect_body["measured"].get("perfect_body_worst_rel_diff", 1.0))
+            <= 1.0e-10,
+        )
+        check(
+            f"perfect_body_mask_was_not_empty_at_np{np_value}",
+            float(perfect_body["measured"].get("perfect_body_solid_cells", 0.0)) > 0.0,
+        )
+        eqair_res = results[f"{EQAIR_RESERVOIR_LANE}_np{np_value}"]
+        check(
+            f"eqair_reservoir_matches_the_serial_oracle_at_np{np_value}",
+            eqair_res["passed"]
+            and float(eqair_res["measured"].get("eqair_reservoir_worst_rel_diff", 1.0))
+            <= 1.0e-10,
+        )
+        check(
+            f"eqair_reservoir_actually_moves_the_edge_at_np{np_value}",
+            float(eqair_res["measured"].get("eqair_reservoir_edge_moved", 0.0)) > 1.0e-6,
+        )
+        twot_res = results[f"{TWOT_RESERVOIR_LANE}_np{np_value}"]
+        check(
+            f"twot_reservoir_matches_the_serial_oracle_at_np{np_value}",
+            twot_res["passed"]
+            and float(twot_res["measured"].get("twot_reservoir_worst_rel_diff", 1.0))
+            <= 1.0e-10,
+        )
+        check(
+            f"twot_reservoir_actually_moves_the_edge_at_np{np_value}",
+            float(twot_res["measured"].get("twot_reservoir_edge_moved", 0.0)) > 1.0e-6,
+        )
+        pg2t_res = results[f"{PG2T_RESERVOIR_LANE}_np{np_value}"]
+        check(
+            f"pg2t_reservoir_matches_the_serial_oracle_at_np{np_value}",
+            pg2t_res["passed"]
+            and float(pg2t_res["measured"].get("pg2t_reservoir_worst_rel_diff", 1.0))
+            <= 1.0e-10,
+        )
+        check(
+            f"pg2t_reservoir_actually_moves_the_edge_at_np{np_value}",
+            float(pg2t_res["measured"].get("pg2t_reservoir_edge_moved", 0.0)) > 1.0e-6,
         )
         gather = results[f"gather_np{np_value}"]
         check(

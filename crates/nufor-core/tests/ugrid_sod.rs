@@ -45,9 +45,9 @@ fn sod_tube_reproduced_on_the_unstructured_path() {
     );
     // sweep the x-profile along one y-row (cells 0..100 are row j=0).
     let (mut rmax, mut rmin) = (0.0f64, f64::INFINITY);
-    for i in 0..100 {
-        rmax = rmax.max(st.rho[i]);
-        rmin = rmin.min(st.rho[i]);
+    for &rho in st.rho.iter().take(100) {
+        rmax = rmax.max(rho);
+        rmin = rmin.min(rho);
     }
     assert!(
         (rmax - 1.0).abs() < 0.02,

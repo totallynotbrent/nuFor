@@ -237,10 +237,8 @@ pub(crate) fn add_combustion_viscous(
         gye[k] = q;
         // species at a no-slip wall: zero gradient (the wall neither
         // creates nor absorbs composition), the non-catalytic default.
-        #[allow(clippy::needless_range_loop)]
-        #[allow(clippy::needless_range_loop)]
-        for s in 0..ct::NS {
-            fdy[s][k] = 0.0;
+        for fdy_s in fdy.iter_mut() {
+            fdy_s[k] = 0.0;
         }
     }
 

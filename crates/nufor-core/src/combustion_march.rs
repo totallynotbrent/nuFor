@@ -809,12 +809,8 @@ mod tests {
             let res = advance2d_combustion_axi(&mut state, &mut sp, &g, 0.4, false, &bc, 1, None);
             assert!(res.is_ok(), "axi step failed: {:?}", res.err());
         }
-        for k in 0..n {
-            assert!(
-                (state.rho[k] - rho).abs() < 1e-6,
-                "rho drifted at k={k}: {}",
-                state.rho[k]
-            );
+        for (k, &rho_k) in state.rho.iter().enumerate().take(n) {
+            assert!((rho_k - rho).abs() < 1e-6, "rho drifted at k={k}: {rho_k}");
         }
     }
 

@@ -189,6 +189,41 @@ pub fn reservoir_real_gas_at(
     Some((rho_ghost, u_loc, closure_var))
 }
 
+/// the eqair reservoir ghost for one side.
+///
+/// the eqair lane reconstructs internal energy per mass, so the edge
+/// cell's closure value is not a pressure: read as one, the ghost's
+/// density and inflow speed belong to no physical state. the ghost keeps
+/// the edge cell's own density and internal energy, and the reservoir
+/// supplies only the expansion speed from its tank state down to the
+/// cell's pressure.
+pub fn reservoir_eqair_at(
+    bc: &Bc2d,
+    model: ThermoModel,
+    rho_edge: f64,
+    e_edge: f64,
+    p_edge: f64,
+) -> Option<(f64, f64, f64)> {
+    let Bc2d::ReservoirInflow {
+        pt,
+        tt,
+        gamma,
+        gas_const,
+    } = bc
+    else {
+        return None;
+    };
+    if !matches!(model, ThermoModel::EqAir { .. }) {
+        return None;
+    }
+    let g = *gamma;
+    let cp = g * gas_const / (g - 1.0);
+    let pr = (p_edge.max(1e-9) / pt).clamp(1e-9, 1.0);
+    let t_loc = tt * pr.powf((g - 1.0) / g);
+    let u_g = (2.0 * cp * (tt - t_loc)).max(0.0).sqrt();
+    Some((rho_edge, u_g, e_edge))
+}
+
 /// the mass flow an injector passes, in kilograms per second.
 ///
 /// an injector is a converging nozzle, and that shapes the whole feed.
@@ -597,7 +632,7 @@ pub fn advance2d_sa_model_rk2(
         nthreads,
         wall,
     )?;
-    advance_turb(&mut t1, &s1, g, bc, dt1, None)?;
+    advance_turb(&mut t1, &s1, g, bc, dt1, None, nthreads)?;
     // stage 2 re-evaluates both operators at the stage-1 state (heun).
     let (u2, v2, et2) = cons_to_prim2d(&s1.rho, &s1.mx, &s1.my, &s1.e)?;
     let mut e2 = vec![0.0; n];
@@ -631,7 +666,7 @@ pub fn advance2d_sa_model_rk2(
         nthreads,
         wall,
     )?;
-    advance_turb(&mut t1, &s1, g, bc, dt2, None)?;
+    advance_turb(&mut t1, &s1, g, bc, dt2, None, nthreads)?;
     // heun average of the original and the twice-advanced state.
     for k in 0..n {
         state.rho[k] = 0.5 * state.rho[k] + 0.5 * s1.rho[k];
@@ -1548,6 +1583,23 @@ pub(crate) fn compute_axi_fluxes(
                 }
             }
         };
+        // the eqair reservoir ghosts: the ghost keeps the edge cell's own
+        // density and internal energy, and the reservoir supplies only
+        // the expansion speed.
+        let west_eqair = reservoir_eqair_at(
+            &bc.west,
+            model,
+            state.rho[idx(0, j)],
+            e_int[idx(0, j)],
+            p[idx(0, j)],
+        );
+        let east_eqair = reservoir_eqair_at(
+            &bc.east,
+            model,
+            state.rho[idx(nx - 1, j)],
+            e_int[idx(nx - 1, j)],
+            p[idx(nx - 1, j)],
+        );
         let west_res = reservoir_real_gas_at(
             &bc.west,
             model,
@@ -1580,7 +1632,7 @@ pub(crate) fn compute_axi_fluxes(
             let mut out = vec![0.0; nx + 2];
             // the west ghost: a real-gas reservoir carries the expanded
             // reservoir state, otherwise the bc's own ghost answers.
-            out[0] = match west_res {
+            out[0] = match west_eqair.or(west_res) {
                 Some((rho_g, u_g, cv_g)) => match var {
                     0 => rho_g,
                     1 => u_g,
@@ -1605,7 +1657,7 @@ pub(crate) fn compute_axi_fluxes(
                 }),
             };
             // the east ghost: the same treatment on the far side.
-            out[nx + 1] = match east_res {
+            out[nx + 1] = match east_eqair.or(east_res) {
                 Some((rho_g, u_g, cv_g)) => match var {
                     0 => rho_g,
                     1 => u_g,
@@ -1761,6 +1813,23 @@ pub(crate) fn compute_axi_fluxes(
                 _ => p[k].max(1e-9) / (state.rho[k].max(1e-12) * 287.05),
             }
         };
+        // the eqair reservoir ghosts on the column faces: the ghost keeps
+        // the edge cell's own density and internal energy, and the
+        // reservoir supplies only the expansion speed.
+        let south_eqair = reservoir_eqair_at(
+            &bc.south,
+            model,
+            state.rho[idx(i, 0)],
+            e_int[idx(i, 0)],
+            p[idx(i, 0)],
+        );
+        let north_eqair = reservoir_eqair_at(
+            &bc.north,
+            model,
+            state.rho[idx(i, ny - 1)],
+            e_int[idx(i, ny - 1)],
+            p[idx(i, ny - 1)],
+        );
         let south_res = reservoir_real_gas(
             &bc.south,
             model,
@@ -1775,7 +1844,7 @@ pub(crate) fn compute_axi_fluxes(
         );
         let pad = |c: &[f64], var: usize, s_idx: usize| -> Vec<f64> {
             let mut out = vec![0.0; ny + 2];
-            if let Some((rho_g, u_g, cv_g)) = south_res {
+            if let Some((rho_g, u_g, cv_g)) = south_eqair.or(south_res) {
                 out[0] = match var {
                     0 => rho_g,
                     1 => 0.0,
@@ -1797,7 +1866,7 @@ pub(crate) fn compute_axi_fluxes(
                     )
                 });
             }
-            if let Some((rho_g, u_g, cv_g)) = north_res {
+            if let Some((rho_g, u_g, cv_g)) = north_eqair.or(north_res) {
                 out[ny + 1] = match var {
                     0 => rho_g,
                     1 => 0.0,
@@ -2017,61 +2086,139 @@ pub(crate) fn compute_axi_fluxes(
             };
             crate::hllc2d::hllc_flux(gamma, l, r, axis)
         };
-        for j in 0..nyg {
-            for f in 0..=nxg {
-                // x-face f sits between cell (f-1, j) and (f, j).
-                let left_solid = f > 0 && solid(f - 1, j);
-                let right_solid = f < nxg && solid(f, j);
-                // a face the boundary crosses between two outside centers
-                // is a wall too: concave wedges (udder, tail notch) leak
-                // freestream straight through the surface otherwise.
-                let crossed = f > 0 && f < nxg && wall_cache.wall_faces_x[j * (nxg + 1) + f];
-                if left_solid || right_solid || crossed {
-                    // the fluid cell with the mirror on the solid side.
-                    // a solid cell flush with the domain edge leaves no
-                    // fluid cell on that face: the domain-boundary flux
-                    // there belongs to the outer bc, not the wall pass,
-                    // so it is left untouched.
-                    let side = if left_solid {
-                        Some(f)
-                    } else if f > 0 {
-                        Some(f - 1)
-                    } else {
-                        None
-                    };
-                    if let Some(side) = side.filter(|s| *s < nxg) {
-                        let q = mirror_hllc(side + j * nxg, 0, right_solid);
-                        fx[j].mass[f] = q.mass;
-                        fx[j].mx[f] = q.mx;
-                        fx[j].my[f] = q.my;
-                        fx[j].e[f] = q.e;
+        // the wall pass writes each row of fx and each column of fy, so it
+        // shards over the rows and over the columns: every worker owns a
+        // disjoint set of flux rows (or columns) and the mirror solve for a
+        // face reads only the step-entry state, so the result does not depend
+        // on how many workers ran.
+        // the closures need the wall cache by reference: it holds an Arc, so
+        // it cannot be moved into a worker thread.
+        let wall_faces_x: &[bool] = &wall_cache.wall_faces_x;
+        let wall_faces_y: &[bool] = &wall_cache.wall_faces_y;
+        let wall_x_pass = |fx: &mut [Sweep]| {
+            if nthreads <= 1 || fx.len() < 2 {
+                for (j, sweep) in fx.iter_mut().enumerate() {
+                    for f in 0..=nxg {
+                        let left_solid = f > 0 && solid(f - 1, j);
+                        let right_solid = f < nxg && solid(f, j);
+                        let crossed = f > 0 && f < nxg && wall_faces_x[j * (nxg + 1) + f];
+                        if left_solid || right_solid || crossed {
+                            let side = if left_solid {
+                                Some(f)
+                            } else if f > 0 {
+                                Some(f - 1)
+                            } else {
+                                None
+                            };
+                            if let Some(side) = side.filter(|s| *s < nxg) {
+                                let q = mirror_hllc(side + j * nxg, 0, right_solid);
+                                sweep.mass[f] = q.mass;
+                                sweep.mx[f] = q.mx;
+                                sweep.my[f] = q.my;
+                                sweep.e[f] = q.e;
+                            }
+                        }
                     }
                 }
+                return;
             }
-        }
-        for i in 0..nxg {
-            for f in 0..=nyg {
-                let below_solid = f > 0 && solid(i, f - 1);
-                let above_solid = f < nyg && solid(i, f);
-                let crossed = f > 0 && f < nyg && wall_cache.wall_faces_y[i * (nyg + 1) + f];
-                if below_solid || above_solid || crossed {
-                    let side = if below_solid {
-                        Some(f)
-                    } else if f > 0 {
-                        Some(f - 1)
-                    } else {
-                        None
-                    };
-                    if let Some(side) = side.filter(|s| *s < nyg) {
-                        let q = mirror_hllc(i + side * nxg, 1, above_solid);
-                        fy[i].mass[f] = q.mass;
-                        fy[i].mx[f] = q.mx;
-                        fy[i].my[f] = q.my;
-                        fy[i].e[f] = q.e;
+            let threads = nthreads.min(fx.len());
+            let chunk = fx.len().div_ceil(threads);
+            std::thread::scope(|sc| {
+                for (ci, sweep_chunk) in fx.chunks_mut(chunk).enumerate() {
+                    let j_base = ci * chunk;
+                    sc.spawn(move || {
+                        for (off, sweep) in sweep_chunk.iter_mut().enumerate() {
+                            let j = j_base + off;
+                            for f in 0..=nxg {
+                                let left_solid = f > 0 && solid(f - 1, j);
+                                let right_solid = f < nxg && solid(f, j);
+                                let crossed = f > 0 && f < nxg && wall_faces_x[j * (nxg + 1) + f];
+                                if left_solid || right_solid || crossed {
+                                    let side = if left_solid {
+                                        Some(f)
+                                    } else if f > 0 {
+                                        Some(f - 1)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(side) = side.filter(|s| *s < nxg) {
+                                        let q = mirror_hllc(side + j * nxg, 0, right_solid);
+                                        sweep.mass[f] = q.mass;
+                                        sweep.mx[f] = q.mx;
+                                        sweep.my[f] = q.my;
+                                        sweep.e[f] = q.e;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        };
+        let wall_y_pass = |fy: &mut [Sweep]| {
+            if nthreads <= 1 || fy.len() < 2 {
+                for (i, sweep) in fy.iter_mut().enumerate() {
+                    for f in 0..=nyg {
+                        let below_solid = f > 0 && solid(i, f - 1);
+                        let above_solid = f < nyg && solid(i, f);
+                        let crossed = f > 0 && f < nyg && wall_faces_y[i * (nyg + 1) + f];
+                        if below_solid || above_solid || crossed {
+                            let side = if below_solid {
+                                Some(f)
+                            } else if f > 0 {
+                                Some(f - 1)
+                            } else {
+                                None
+                            };
+                            if let Some(side) = side.filter(|s| *s < nyg) {
+                                let q = mirror_hllc(i + side * nxg, 1, above_solid);
+                                sweep.mass[f] = q.mass;
+                                sweep.mx[f] = q.mx;
+                                sweep.my[f] = q.my;
+                                sweep.e[f] = q.e;
+                            }
+                        }
                     }
                 }
+                return;
             }
-        }
+            let threads = nthreads.min(fy.len());
+            let chunk = fy.len().div_ceil(threads);
+            std::thread::scope(|sc| {
+                for (ci, sweep_chunk) in fy.chunks_mut(chunk).enumerate() {
+                    let i_base = ci * chunk;
+                    sc.spawn(move || {
+                        for (off, sweep) in sweep_chunk.iter_mut().enumerate() {
+                            let i = i_base + off;
+                            for f in 0..=nyg {
+                                let below_solid = f > 0 && solid(i, f - 1);
+                                let above_solid = f < nyg && solid(i, f);
+                                let crossed = f > 0 && f < nyg && wall_faces_y[i * (nyg + 1) + f];
+                                if below_solid || above_solid || crossed {
+                                    let side = if below_solid {
+                                        Some(f)
+                                    } else if f > 0 {
+                                        Some(f - 1)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(side) = side.filter(|s| *s < nyg) {
+                                        let q = mirror_hllc(i + side * nxg, 1, above_solid);
+                                        sweep.mass[f] = q.mass;
+                                        sweep.mx[f] = q.mx;
+                                        sweep.my[f] = q.my;
+                                        sweep.e[f] = q.e;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        };
+        wall_x_pass(&mut fx);
+        wall_y_pass(&mut fy);
     }
 
     Ok((fx, fy))

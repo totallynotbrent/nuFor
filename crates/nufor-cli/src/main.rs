@@ -29,6 +29,7 @@ use nufor_core::{
 };
 use nufor_core::{model_from_config, park2t, ThermoModel};
 
+mod bench_threads;
 mod casework;
 mod ignite;
 mod mesh_io;
@@ -65,6 +66,7 @@ fn main() {
         "export" => export(&args),
         "history" => history(&args),
         "benchmark" => benchmark(&args),
+        "bench-threads" => bench_threads::bench_threads(&args),
         "watch" => watch::watch(&args),
         "stl-cut" => stl_cut(&args),
         "help" | "-h" | "--help" => {
@@ -95,6 +97,7 @@ fn usage(prog: &str) {
          \x20 export    in.rst out.vtk|h5  write a vtk or hdf5 snapshot\n\
          \x20 history   N [file.csv]       run sod to t=0.2 and write a csv snapshot\n\
          \x20 benchmark N steps            time a fixed run\n\
+         \x20 bench-threads [opts]         time the planar lanes at 1..8 threads\n\
          \x20 watch    <case.toml> [port]  live case viewer (default 8061)\n\
          \x20 version                     print the version"
     );
@@ -2216,8 +2219,8 @@ fn progress_readout(
         nufor_config::InitialCondition::Quasi1d { p0, t0 } => p0 / (cfg.physics.gas_constant * t0),
     };
     let mut residual = 0.0f64;
-    for k in 0..n {
-        residual = residual.max((st.rho[k] - rho_ref).abs());
+    for rho in st.rho.iter().take(n) {
+        residual = residual.max((*rho - rho_ref).abs());
     }
     // peak temperature through the same closure the field render uses
     let t_max: Option<f64> = match (species, combustion) {

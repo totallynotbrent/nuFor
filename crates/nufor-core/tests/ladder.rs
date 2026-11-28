@@ -143,11 +143,11 @@ fn isentropic_expansion_keeps_a_constant_p_rho_gamma() {
     let et = |i: usize| st.e[i] / st.rho[i];
     let p = |i: usize| eos_pressure(gamma, &[st.rho[i]], &[et(i)], &[u(i)]).unwrap()[0];
     let mut vals = Vec::new();
-    for i in 20..n / 2 - 5 {
+    for (i, &rho_i) in st.rho.iter().enumerate().skip(20).take(n / 2 - 25) {
         let x = (i as f64 + 0.5) * dx;
         // only cells left of the contact (x < ~0.5+0.927*... ) and inside the fan.
         if x < 0.5 + 0.5 * 0.2 && x > 0.5 - 0.5 * 2.0 * 0.2 {
-            vals.push(p(i) * st.rho[i].powf(-gamma));
+            vals.push(p(i) * rho_i.powf(-gamma));
         }
     }
     assert!(!vals.is_empty());

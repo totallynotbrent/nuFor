@@ -164,8 +164,8 @@ fn xaligned_sod_reproduces_the_1d_result() {
     let u = vec![0.0; nx * ny];
     let v = vec![0.0; nx * ny];
     let mut p = vec![0.0; nx * ny];
-    for i in 0..nx {
-        let left = g.centers_x[i] < 0.5;
+    for (i, &center_x) in g.centers_x.iter().enumerate().take(nx) {
+        let left = center_x < 0.5;
         let (r, pr) = if left { (1.0, 1.0) } else { (0.125, 0.1) };
         for j in 0..ny {
             let k = j * nx + i;

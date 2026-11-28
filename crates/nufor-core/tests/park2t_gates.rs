@@ -82,8 +82,8 @@ fn park2t_landau_teller_frozen_t() {
     }
     let t_total = tau * 3.0;
     let e_analytic = e_eq + (e0 - e_eq) * (-t_total / tau).exp();
-    for k in 0..n {
-        let rel = (park.e_v[k] - e_analytic).abs() / e_analytic.abs().max(1e-30);
+    for (k, &e_v) in park.e_v.iter().enumerate().take(n) {
+        let rel = (e_v - e_analytic).abs() / e_analytic.abs().max(1e-30);
         assert!(rel < 5e-3, "cell {k}: e_v rel drift {rel:.3e}");
     }
 }
