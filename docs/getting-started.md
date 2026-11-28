@@ -55,8 +55,9 @@ summary rather than reporting a peak from garbage cells.
 
 The full schema is documented in [[formats/case-toml|the case format reference]].
 
-Equilibrium-air 2D Euler cases can also run multi-rank. Build once, then
-launch the same binary under `mpirun` (OpenMPI required):
+Equilibrium-air 2D Euler cases and perfect-gas 2D cases can also run
+multi-rank. Build once, then launch the same binary under `mpirun` (OpenMPI
+required):
 
 ```bash
 mpirun -np 4 nufor run case.toml

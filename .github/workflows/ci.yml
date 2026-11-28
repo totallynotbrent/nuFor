@@ -129,6 +129,23 @@ jobs:
               exit 1
             fi
           done
+      - name: MPI CLI parity gate (np=1..4)
+        shell: bash
+        run: |
+          # the command-line path, not just the core driver: a case written
+          # to disk, marched by the built binary under mpirun, and compared
+          # across rank counts. the core gates in mpi_parity.rs cover the
+          # fortran kernel; this covers the dispatcher that decides which
+          # lane a case takes.
+          #
+          # the launcher probe used to require a world size above one, so
+          # `mpirun -np 1` silently ran the serial rust march while np=2..4
+          # ran the fortran one. the cross-rank comparison then compared two
+          # different implementations and looked like a rank-parity result.
+          # the test asserts every run took the mpi lane by reading the
+          # branch marker out of the run's stdout, so that fallback fails
+          # the gate instead of passing it.
+          cargo test -p nufor-cli --test mpi_cli_parity -- --nocapture
       - name: MPI parity smoke (np=1 + np=2)
         shell: bash
         run: |

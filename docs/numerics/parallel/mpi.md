@@ -154,6 +154,11 @@ to the serial Rust march:
   states at np=1, 2, 3, and 4
 - the plain perfect-gas planar lane against the serial Rust oracle, at
   np=1 through np=4
+- the command-line perfect-gas lane, plain, reservoir and body-mask
+  variants, at np=1 through np=4: byte-identical restart files across the
+  rank counts, a roundoff-level difference against the serial Rust march,
+  and a branch marker on every run so a fallback to the serial lane fails
+  the gate
 
 The two-temperature lane is the strictest of the set. It marches the
 equilibrium-air field through the Fortran core, then evolves the
@@ -249,6 +254,53 @@ The gathered state is byte-identical at np=1, 2, 3, and 4 (md5
 `cc3c97e5576929227445a0851599d0ff`, 131072 bytes). The rank seam moves the
 halo and nothing else, so the arithmetic has to land on the same bits at
 every decomposition.
+
+## The command-line lane
+
+The core gates above drive `march_perfect2d_mpi` directly. The command line
+has its own dispatcher, and it used to make the np=1 row incomparable with
+the rest: the launcher probe required a world size above one, so
+`mpirun -np 1` fell through to the serial Rust march while np=2 through
+np=4 took the Fortran one. Any cross-rank comparison then measured Rust
+against Fortran instead of Fortran against Fortran, which is a different
+question, and the reported difference looked like a rank effect.
+
+The probe now answers "is this process under a launcher" instead of "are
+there more than one rank". It accepts the launcher's own environment:
+`OMPI_COMM_WORLD_SIZE`, `OMPI_COMM_WORLD_RANK`, or `PMIX_RANK`, all of which
+the launcher sets even at np=1 and none of which a plain launch sets. The
+explicit `NFOR_MPI=1` override still works, so `tools/bench_mpi.py` needs no
+change.
+
+With that fixed, the command-line perfect-gas lane is byte-identical across
+np=1, 2, 3, and 4 on a 64x48 reservoir case: the restart files match to the
+byte, and the worst absolute difference between any two of them is 0. Against
+the serial Rust march on the same case, the cross-language difference is
+1.001e-15 relative, which is the roundoff floor between two implementations
+of the same scheme rather than a rank effect.
+
+`crates/nufor-cli/tests/mpi_cli_parity.rs` locks this down at the command
+level with three gates: the plain lane, the reservoir inflow, and the body
+mask, each run at np=1 through np=4. Two things in that file are worth
+calling out.
+
+Every run has to report that it took the MPI lane. The branch marker is
+read out of the run's stdout and asserted, so a fallback to the serial Rust
+march fails the gate instead of quietly producing a file that looks like a
+rank-parity result.
+
+The reservoir gate sets the stagnation pressure to twice the seed pressure.
+With a matching state the reservoir ghost coincides with the edge cell, the
+boundary is a no-op, and the edge never moves, so a liveness check would
+have nothing to detect while the parity comparison still passed. With the
+stagnation pressure at 202650 Pa against a 101325 Pa seed, the west edge
+moves by 0.267 in density over the march.
+
+The core and command-line gates answer different questions and keep
+different contracts. Within the Fortran core the states are compared
+byte for byte, because the same kernel ran on both sides. Against the serial
+Rust march the comparison is tolerance-based, because two implementations of
+the same scheme are not expected to land on the same bits.
 
 ## The equilibrium-air reservoir lane
 

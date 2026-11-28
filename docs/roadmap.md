@@ -470,6 +470,24 @@ flowchart LR
     seams, warm wall) holds bit parity at np=1..4. Annular-plus-body still
     refuses with `err = 3`.
 
+    The plain perfect-gas planar lane reached mpirun through the
+    two-temperature wrapper until its own kernel landed in
+    `fortran/api/nuforpg2dmpi.f90`, exposed through `march_perfect2d_mpi`,
+    with the reservoir inflow and the body mask carried across the rank
+    seams. The command line had its own defect on top of that: the launcher
+    probe asked whether there were more than one rank rather than whether
+    the process was under a launcher, so `mpirun -np 1` fell through to the
+    serial Rust march while np=2 through np=4 took the Fortran one. Any
+    cross-rank comparison then measured Rust against Fortran, and the
+    difference it reported looked like a rank effect. The probe now reads
+    the launcher's own environment, and the command-line lane is
+    byte-identical across np=1 through np=4 on the reservoir case, with a
+    1.001e-15 difference against the serial Rust march. Three command-line
+    gates in `crates/nufor-cli/tests/mpi_cli_parity.rs` hold it: the plain
+    lane, the reservoir inflow, and the body mask. Each asserts that the
+    run took the MPI lane, so a fallback to the serial march fails the gate
+    instead of producing a file that looks like a rank-parity result.
+
 ## What we deliberately do not borrow
 
 - MHD (Lorentz/Joule source terms, conductivity models, Hall effect):

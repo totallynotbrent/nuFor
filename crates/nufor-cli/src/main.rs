@@ -11,8 +11,8 @@ use nufor_config::{
     Mesh, OutputFormat, Reconstruction,
 };
 use nufor_core::ffi_mpi::{
-    march_comb_2d_mpi, march_euler2d_mpi, march_park5_2d_mpi_body, march_rans2d_mpi,
-    march_viscous2d_mpi, mpi_bcast_state, mpi_launched, mpi_rank, mpi_shutdown,
+    march_comb_2d_mpi, march_euler2d_mpi, march_park5_2d_mpi_body, march_perfect2d_mpi,
+    march_rans2d_mpi, march_viscous2d_mpi, mpi_bcast_state, mpi_launched, mpi_rank, mpi_shutdown,
 };
 use nufor_core::{
     advance2d_axi_lts, advance2d_axi_rk2, advance2d_model_rk2, advance2d_model_visc_lts,
@@ -2795,8 +2795,16 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
             }
         }
     }
+    // the mpi planar branch: the fortran core marches the euler lane over
+    // the rank slabs. the eqair lane uses the eqair kernel; the plain
+    // perfect-gas lane uses its own kernel (nuforpg2d), never the eqair
+    // one. the viscous and sa lanes stay on the serial rust march until
+    // their perfect-gas fortran ports land.
+    let mpi_euler_lane = matches!(model, ThermoModel::EqAir { .. })
+        || (matches!(model, ThermoModel::Perfect { .. })
+            && cfg.physics.mu.map_or(true, |m| m == 0.0));
     if mpi_launched()
-        && matches!(model, ThermoModel::EqAir { .. })
+        && mpi_euler_lane
         && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam || rans_sa)
     {
         let is_root = mpi_rank().unwrap_or(0) == 0;
@@ -2853,8 +2861,31 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
                 )
                 .map(|r| (r, None)),
                 (None, _) => {
-                    march_euler2d_mpi(&st, &g, model, &bc, cfl, f64::INFINITY, 1, &solid_mask)
-                        .map(|r| (r, None))
+                    // the perfect-gas lane runs its own fortran kernel
+                    // (nuforpg2d); the eqair lane runs the eqair one.
+                    let r = match model {
+                        ThermoModel::Perfect { .. } => march_perfect2d_mpi(
+                            &st,
+                            &g,
+                            model,
+                            &bc,
+                            cfl,
+                            f64::INFINITY,
+                            1,
+                            &solid_mask,
+                        ),
+                        _ => march_euler2d_mpi(
+                            &st,
+                            &g,
+                            model,
+                            &bc,
+                            cfl,
+                            f64::INFINITY,
+                            1,
+                            &solid_mask,
+                        ),
+                    };
+                    r.map(|r| (r, None))
                 }
             };
             if let Some(nt) = r.as_ref().ok().and_then(|(_, nt)| nt.clone()) {
@@ -3447,11 +3478,17 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
                 eprintln!("restart write error: {e}");
             }
         }
+        // under mpirun rank 0 still holds an open mpi session on this
+        // path: the non-root ranks finalized above, so rank 0 has to
+        // finalize too or mpirun reports abnormal termination and exits
+        // nonzero even though every rank's work succeeded.
+        mpi_shutdown();
         rc
     } else {
         if let Some(p) = prog.as_mut() {
             p.finish(false, steps as u64, t);
         }
+        mpi_shutdown();
         1
     }
 }

@@ -2268,14 +2268,23 @@ pub fn march_comb_2d_mpi(
     })
 }
 
-/// whether this process was launched under mpirun with more than one rank
-/// (env-only probe; never initializes mpi).
+/// whether this process was launched under an mpi launcher (env-only probe;
+/// never initializes mpi).
+///
+/// a world size of one still counts as launched: the launcher sets
+/// `OMPI_COMM_WORLD_SIZE=1` and the rank/launcher environment, and the
+/// fortran lane has to run at np=1 as well, or np=1 would silently march a
+/// different code than np=2..4 and the rank-count comparison would be
+/// comparing rust against fortran instead of fortran against fortran.
 pub fn mpi_launched() -> bool {
-    let size = std::env::var("OMPI_COMM_WORLD_SIZE")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(1);
-    size > 1 || std::env::var("NFOR_MPI").ok().as_deref() == Some("1")
+    if std::env::var("NFOR_MPI").ok().as_deref() == Some("1") {
+        return true;
+    }
+    // the launcher sets these at every rank count, including np=1; a plain
+    // launch sets none of them.
+    std::env::var("OMPI_COMM_WORLD_SIZE").is_ok()
+        || std::env::var("OMPI_COMM_WORLD_RANK").is_ok()
+        || std::env::var("PMIX_RANK").is_ok()
 }
 
 /// rank 0 owns output: writes happen there only. initializes the session
