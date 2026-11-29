@@ -3571,10 +3571,13 @@ fn mpi_comb_np1_matches_rust_serial_inner() {
 /// frozen on both sides after every step so the comparison isolates the
 /// transport numerics, not the band projection.
 //
-// meand, report-only: the drift (~0.27 rel on nt off-body at np=1) is a
-// Fortran/Rust transport numerics gap, not a body-band bug. this gate
-// measures and reports the number; the assert bound gets set once the
-// measurement lands, not before.
+// measured, report-only: the off-body drift is 3.855e+01 relative on the
+// y-momentum at np=1 and np=2, and the far-field drift is 7.199e-02 on the
+// turbulence plane. the cause is a contract mismatch, not a transport
+// numerics gap. the rust oracle passes no body to the sa march, so it
+// applies no solid mask and no mirror-wall flux, while the fortran lane
+// applies both. this gate measures and reports the number until a
+// body-aware oracle lands.
 fn mpi_np1_sa_body_matches_rust_inner() {
     use nufor_core::ffi_mpi::march_rans2d_mpi;
     use nufor_core::{advance2d_sa_model_rk2, grid2d, SaParams, TurbState};

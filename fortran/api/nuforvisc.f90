@@ -331,29 +331,34 @@ contains
     ! body-adjacent cell gradient override: a fluid cell next to a solid
     ! cell uses a one-sided stencil along the blocked axis so the wall
     ! flux reads a fluid-cell gradient, not the huge wall slope
-    ! (mirrors Rust viscous2d.rs:838-892). guards keep reads inside the
-    ! local slab — at np>1 ghost columns carry neighbor halo data, so
-    ! i+2 must stay <= nx_l+2 (local east edge) and i-2 >= 3 (local west edge).
+    ! (mirrors Rust viscous2d.rs:838-892). the override also covers the
+    ! ghost columns the seam faces read, so a cell's gradient depends only
+    ! on its global neighbours and not on the decomposition. rust applies
+    ! the override to every global cell, so a slab boundary must not change
+    ! the answer: the stencil guards test reach, not slab position.
+    ! the domain-edge ghost copies hold no global cell and are skipped.
     do j = 1, ny_
-      do i = 3, nx_l+2
+      do i = 2, nx_l+3
+        if (west_dom .and. i < 3) cycle
+        if (east_dom .and. i > nx_l+2) cycle
         if (.not. solid_mask(i,j)) then
           west = solid_mask(i-1,j)
           east = solid_mask(i+1,j)
           south = (j > 1) .and. solid_mask(i,j-1)
           north = (j < ny_) .and. solid_mask(i,j+1)
           if (west .or. east) then
-            if (west .and. .not. east .and. (i <= nx_l+1)) then
-              ! wall on west, sample to the right — i+2 local fluid
+            if (west .and. .not. east .and. (i + 2 <= nx_l+4)) then
+              ! wall on west, sample to the right: i+1 and i+2 are fluid
               gu(1,i,j) = (-3.0_DP*u(i,j) + 4.0_DP*u(i+1,j) - u(i+2,j)) / (2.0_DP*dx)
               gu(3,i,j) = (-3.0_DP*v(i,j) + 4.0_DP*v(i+1,j) - v(i+2,j)) / (2.0_DP*dx)
               gu(5,i,j) = (-3.0_DP*tt(i,j) + 4.0_DP*tt(i+1,j) - tt(i+2,j)) / (2.0_DP*dx)
-            else if (east .and. .not. west .and. (i >= 4)) then
-              ! wall on east, sample to the left — i-2 local fluid
+            else if (east .and. .not. west .and. (i - 2 >= 1)) then
+              ! wall on east, sample to the left: i-1 and i-2 are fluid
               gu(1,i,j) = (3.0_DP*u(i,j) - 4.0_DP*u(i-1,j) + u(i-2,j)) / (2.0_DP*dx)
               gu(3,i,j) = (3.0_DP*v(i,j) - 4.0_DP*v(i-1,j) + v(i-2,j)) / (2.0_DP*dx)
               gu(5,i,j) = (3.0_DP*tt(i,j) - 4.0_DP*tt(i-1,j) + tt(i-2,j)) / (2.0_DP*dx)
             else
-              ! solid both sides, or override stencil would leave slab — central
+              ! solid both sides, or the stencil leaves the slab: central
               gu(1,i,j) = (u(i+1,j) - u(i-1,j)) / (2.0_DP*dx)
               gu(3,i,j) = (v(i+1,j) - v(i-1,j)) / (2.0_DP*dx)
               gu(5,i,j) = (tt(i+1,j) - tt(i-1,j)) / (2.0_DP*dx)

@@ -513,6 +513,11 @@ contains
     end do
     call halo_exchange_cons(rin, min_, myin, ein, nx_l, ny_)
     call halo_exchange_nt(ntin, nx_l, ny_)
+    ! the seam needs the mask: the wall-face closure reads the mask of the
+    ! two ghost columns flanking every domain face, so a body cell sitting
+    ! on the far side of a rank seam has to travel with the state or the
+    ! seam face leaks flux where the body should seal it.
+    call halo_exchange_mask(sl, nx_l, ny_)
 
     ! ---- the sa diffusivity dt cap ----
     ! rust: rho_min over the whole field (max 1e-6), nt_max over the

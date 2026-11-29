@@ -133,6 +133,64 @@ carried the scatter-time values. After fixing those, all five fields
 the serial driver at np=1, 2, and 3: the worst relative difference is
 8.5e-14, on the transverse momentum of a cell whose value is near zero.
 
+## A body that straddles a rank seam
+
+A body whose solid cells span a rank boundary used to make the answer depend
+on how many ranks ran the march. Plain Euler and body-free SA were already
+bit-identical across np=1, 2, and 4, so the fault sat in the body handling,
+not in the shared Euler kernel.
+
+The cause was the body-adjacent gradient override in `viscous_add_slab2`. A
+fluid cell next to a solid cell gets a one-sided stencil along the blocked
+axis, so the wall flux reads a fluid-cell gradient instead of the huge slope
+across the solid interface. The override loop ran over the owned columns
+only (`i = 3, nx_l+2`), and its stencil guards tested slab position rather
+than reach. At a seam, the global column 24 that fell on the west rank's
+owned side got the one-sided stencil, but the same cell read as the east
+rank's west ghost column did not. The seam face then averaged an overridden
+gradient with a plain centred difference, and the two ranks produced
+different fluxes for the same global cell.
+
+The fix widens the override to the padded columns `i = 2, nx_l+3` and skips
+only the domain-edge ghost copies, which hold no global cell. The stencil
+guards now test reach (`i+2 <= nx_l+4` and `i-2 >= 1`), so a wall on the
+west side samples two fluid cells to the right wherever those cells live.
+Two halo layers are enough: the wall-oriented one-sided stencil points
+inward, and the seam face needs the ghost column's gradient as well as the
+owned column's.
+
+The measured drift before the fix was 5.870818e-06 on the x-momentum after
+one step and 7.444768e-05 on the turbulence plane after three. After it,
+the viscous and SA body cases are byte-identical at np=1, np=2, and np=4:
+zero differing cells across all five planes.
+
+The SA lane also needed the solid mask to travel with the state. The
+wall-face closure reads the mask of the ghost columns flanking each domain
+face, so a body cell on the far side of a seam has to arrive with the halo
+exchange or the seam face leaks flux where the body should seal it. Adding
+that exchange moved the SA drift only from 7.458900e-05 to 7.444768e-05, so
+it was a real but separate gap; the gradient override was what closed the
+seam drift.
+
+The gate is `crates/nufor-cli/tests/mpi_cli_body_seam.rs`. It writes a
+48x32 case with a circular body centred so the body straddles the np=2 seam
+at global column 24, marches it through the command-line path at np=1, 2,
+3, and 4, and requires byte-identical restart files. Reverting the
+gradient override makes both the viscous and the SA case fail, so the gate
+catches the defect rather than only describing it.
+
+One contract stays separate here. Cross-rank bit-identity means the rank
+counts of one Fortran kernel agree with each other. The serial Rust march
+is a different implementation of the same scheme, and the body-bearing
+viscous case still differs from it by a large margin: the serial Rust run
+and the Fortran run disagree by 188.4409 relative on density and 0.2410800
+on energy after three steps. That gap is a difference between two
+implementations, not cross-rank drift, and it does not weaken the seam
+gate. The suspected cause is the solid-cell fill and momentum-restore
+conventions, which differ between the two; the localisation around the body
+supports that reading, but no perturbation experiment has isolated it yet,
+so the cause stays open.
+
 ## The parity gates
 
 The tests in `crates/nufor-core/tests/mpi_parity.rs` lock the Fortran march
@@ -159,6 +217,9 @@ to the serial Rust march:
   rank counts, a roundoff-level difference against the serial Rust march,
   and a branch marker on every run so a fallback to the serial lane fails
   the gate
+- the command-line equilibrium-air viscous and SA lanes with a body on a
+  rank seam, at np=1 through np=4: byte-identical restart files across the
+  rank counts, in `mpi_cli_body_seam.rs`
 
 The two-temperature lane is the strictest of the set. It marches the
 equilibrium-air field through the Fortran core, then evolves the
@@ -557,8 +618,8 @@ decomposition: Heun RK2 in time, MUSCL-HLLC sweeps on both axes, the
 annular radial terms on the face radii, donor-cell species transport, and
 operator-split chemistry per cell. The gate
 (`mpi_comb_np1_matches_rust_serial` in `crates/nufor-core/tests/mpi_parity.rs`)
-.github/workflows/ci.yml and scripts/ci_local.sh both list it), so CI exercises the
-distributed march against the serial Rust RK2 oracle on the Sod seed.
+runs in CI, so the distributed march is exercised against the serial Rust
+RK2 oracle on the Sod seed.
 
 Bit parity held for the perfect-gas 2T lane and the Park-5 species lane
 (worst relative difference at machine precision). The combustion lane does

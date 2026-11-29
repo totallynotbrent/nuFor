@@ -146,6 +146,29 @@ jobs:
           # branch marker out of the run's stdout, so that fallback fails
           # the gate instead of passing it.
           cargo test -p nufor-cli --test mpi_cli_parity -- --nocapture
+      - name: MPI body-on-a-rank-seam gate (np=1..4)
+        shell: bash
+        run: |
+          # a body that straddles a rank seam exercises the part of the
+          # viscous and sa kernels that the uniform-body gate does not:
+          # the body-adjacent gradient override has to read the neighbour's
+          # solid mask across the seam and its stencil has to reach the
+          # neighbour's cells. the seam face then averages the gradient of
+          # an owned cell with the gradient of a ghost cell, so the override
+          # has to be applied at the ghost column too.
+          #
+          # the defect this catches: the override loop stopped at the owned
+          # columns, so the ghost column kept its plain centred difference
+          # while the owned cell beside it got the one-sided wall stencil.
+          # the seam face averaged the two and the answer depended on the
+          # rank split. the measured drift was 5.87e-06 on the x-momentum
+          # after one step and 7.44e-05 on the turbulence plane after three.
+          #
+          # the contract is bit-identity across the rank counts of one
+          # fortran kernel. the serial rust march is a different
+          # implementation of the same scheme and is not part of this
+          # comparison.
+          cargo test -p nufor-cli --test mpi_cli_body_seam -- --nocapture
       - name: MPI parity smoke (np=1 + np=2)
         shell: bash
         run: |
@@ -268,9 +291,13 @@ jobs:
           check 4 mpi_mpieqair_visc_body_matches_serial
           # the sa rans body gate: eqair case with a circular body + no-slip
           # wall, fortran sa transport vs serial rust sa model. the test has
-          # no assert yet: the ~0.27 rel off-body drift is a Fortran/Rust
-          # transport numerics gap, not a body-band bug. reported as a
-          # measured number so the drift can be bounded once it lands.
+          # no assert yet: the measured off-body drift is 3.855e+01 relative
+          # on the y-momentum. the suspected cause is a contract mismatch,
+          # not a transport numerics gap: the rust oracle passes no body to
+          # the sa march, so it applies no solid mask and no mirror-wall
+          # flux, while the fortran lane applies both. that reading is
+          # unconfirmed until the oracle gets a body-aware path. reported
+          # as a measured number rather than asserted.
           check 1 mpi_np1_sa_body_matches_rust
           check 2 mpi_np1_sa_body_matches_rust
           check 3 mpi_np1_sa_body_matches_rust
