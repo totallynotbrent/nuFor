@@ -55,6 +55,31 @@
     "perfect_reservoir_matches_the_serial_oracle_at_np3": true,
     "perfect_reservoir_matches_the_serial_oracle_at_np4": true,
     "perfect_reservoir_matches_the_serial_oracle_at_np5": true,
+    "perfect_viscous_body_actually_transports_at_np1": true,
+    "perfect_viscous_body_actually_transports_at_np2": true,
+    "perfect_viscous_body_actually_transports_at_np3": true,
+    "perfect_viscous_body_actually_transports_at_np4": true,
+    "perfect_viscous_body_actually_transports_at_np5": true,
+    "perfect_viscous_body_keeps_the_solid_frozen_at_np1": true,
+    "perfect_viscous_body_keeps_the_solid_frozen_at_np2": true,
+    "perfect_viscous_body_keeps_the_solid_frozen_at_np3": true,
+    "perfect_viscous_body_keeps_the_solid_frozen_at_np4": true,
+    "perfect_viscous_body_keeps_the_solid_frozen_at_np5": true,
+    "perfect_viscous_body_matches_the_serial_oracle_at_np1": true,
+    "perfect_viscous_body_matches_the_serial_oracle_at_np2": true,
+    "perfect_viscous_body_matches_the_serial_oracle_at_np3": true,
+    "perfect_viscous_body_matches_the_serial_oracle_at_np4": true,
+    "perfect_viscous_body_matches_the_serial_oracle_at_np5": true,
+    "perfect_viscous_reservoir_actually_moves_the_edge_at_np1": true,
+    "perfect_viscous_reservoir_actually_moves_the_edge_at_np2": true,
+    "perfect_viscous_reservoir_actually_moves_the_edge_at_np3": true,
+    "perfect_viscous_reservoir_actually_moves_the_edge_at_np4": true,
+    "perfect_viscous_reservoir_actually_moves_the_edge_at_np5": true,
+    "perfect_viscous_reservoir_matches_the_serial_oracle_at_np1": true,
+    "perfect_viscous_reservoir_matches_the_serial_oracle_at_np2": true,
+    "perfect_viscous_reservoir_matches_the_serial_oracle_at_np3": true,
+    "perfect_viscous_reservoir_matches_the_serial_oracle_at_np4": true,
+    "perfect_viscous_reservoir_matches_the_serial_oracle_at_np5": true,
     "pg2t_reservoir_actually_moves_the_edge_at_np1": true,
     "pg2t_reservoir_actually_moves_the_edge_at_np2": true,
     "pg2t_reservoir_actually_moves_the_edge_at_np3": true,
@@ -278,7 +303,7 @@
         "eqair_visc_body_solid_cells": 192,
         "eqair_visc_body_viscous_effect_vs_inviscid": 103197.21574656124,
         "eqair_visc_body_world_size": 2,
-        "eqair_visc_body_worst_abs_vs_serial_one_step": 6.100193316278609e-08
+        "eqair_visc_body_worst_abs_vs_serial_one_step": 3.42571741731814e-11
       },
       "passed": true,
       "test": "mpi_mpieqair_visc_body_matches_serial",
@@ -290,9 +315,9 @@
       "measured": {
         "eqair_visc_body_mask_effect_vs_bodyfree": 103197.21574656124,
         "eqair_visc_body_solid_cells": 192,
-        "eqair_visc_body_viscous_effect_vs_inviscid": 103197.17533237318,
+        "eqair_visc_body_viscous_effect_vs_inviscid": 103197.21574656124,
         "eqair_visc_body_world_size": 3,
-        "eqair_visc_body_worst_abs_vs_serial_one_step": 1.2966139156237919e-06
+        "eqair_visc_body_worst_abs_vs_serial_one_step": 3.42571741731814e-11
       },
       "passed": true,
       "test": "mpi_mpieqair_visc_body_matches_serial",
@@ -306,7 +331,7 @@
         "eqair_visc_body_solid_cells": 192,
         "eqair_visc_body_viscous_effect_vs_inviscid": 103197.21574656124,
         "eqair_visc_body_world_size": 4,
-        "eqair_visc_body_worst_abs_vs_serial_one_step": 6.100193316278609e-08
+        "eqair_visc_body_worst_abs_vs_serial_one_step": 3.42571741731814e-11
       },
       "passed": true,
       "test": "mpi_mpieqair_visc_body_matches_serial",
@@ -320,7 +345,7 @@
         "eqair_visc_body_solid_cells": 192,
         "eqair_visc_body_viscous_effect_vs_inviscid": 103197.21574656124,
         "eqair_visc_body_world_size": 5,
-        "eqair_visc_body_worst_abs_vs_serial_one_step": 4.685382768092308e-07
+        "eqair_visc_body_worst_abs_vs_serial_one_step": 3.42571741731814e-11
       },
       "passed": true,
       "test": "mpi_mpieqair_visc_body_matches_serial",
@@ -752,6 +777,141 @@
       "timed_out": false,
       "world_size": 5
     },
+    "perfect_viscous_body_np1": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_body_solid_cells": 256,
+        "perfect_viscous_body_solid_frozen_residual": 0.0,
+        "perfect_viscous_body_viscous_effect": 2.522345907878893e-05,
+        "perfect_viscous_body_worst_rel_diff": 1.2306573326671054e-08
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_body_matches_rust",
+      "timed_out": false,
+      "world_size": 1
+    },
+    "perfect_viscous_body_np2": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_body_solid_cells": 256,
+        "perfect_viscous_body_solid_frozen_residual": 0.0,
+        "perfect_viscous_body_viscous_effect": 2.522345907878893e-05,
+        "perfect_viscous_body_worst_rel_diff": 1.2306573326671054e-08
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_body_matches_rust",
+      "timed_out": false,
+      "world_size": 2
+    },
+    "perfect_viscous_body_np3": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_body_solid_cells": 256,
+        "perfect_viscous_body_solid_frozen_residual": 0.0,
+        "perfect_viscous_body_viscous_effect": 2.522345907878893e-05,
+        "perfect_viscous_body_worst_rel_diff": 1.2306573326671054e-08
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_body_matches_rust",
+      "timed_out": false,
+      "world_size": 3
+    },
+    "perfect_viscous_body_np4": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_body_solid_cells": 256,
+        "perfect_viscous_body_solid_frozen_residual": 0.0,
+        "perfect_viscous_body_viscous_effect": 2.522345907878893e-05,
+        "perfect_viscous_body_worst_rel_diff": 1.2306573326671054e-08
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_body_matches_rust",
+      "timed_out": false,
+      "world_size": 4
+    },
+    "perfect_viscous_body_np5": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_body_solid_cells": 256,
+        "perfect_viscous_body_solid_frozen_residual": 0.0,
+        "perfect_viscous_body_viscous_effect": 2.522345907878893e-05,
+        "perfect_viscous_body_worst_rel_diff": 1.2306573326671054e-08
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_body_matches_rust",
+      "timed_out": false,
+      "world_size": 5
+    },
+    "perfect_viscous_reservoir_np1": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_reservoir_dt_last_mpi": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_dt_last_serial": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_edge_moved": 0.7379590045660361,
+        "perfect_viscous_reservoir_viscous_effect": 2.6735495328180156e-05,
+        "perfect_viscous_reservoir_worst_rel_diff": 6.902131880488026e-16
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_reservoir_matches_rust",
+      "timed_out": false,
+      "world_size": 1
+    },
+    "perfect_viscous_reservoir_np2": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_reservoir_dt_last_mpi": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_dt_last_serial": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_edge_moved": 0.7379590045660361,
+        "perfect_viscous_reservoir_viscous_effect": 2.6735495328180156e-05,
+        "perfect_viscous_reservoir_worst_rel_diff": 6.902131880488026e-16
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_reservoir_matches_rust",
+      "timed_out": false,
+      "world_size": 2
+    },
+    "perfect_viscous_reservoir_np3": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_reservoir_dt_last_mpi": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_dt_last_serial": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_edge_moved": 0.7379590045660361,
+        "perfect_viscous_reservoir_viscous_effect": 2.6735495328180156e-05,
+        "perfect_viscous_reservoir_worst_rel_diff": 6.902131880488026e-16
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_reservoir_matches_rust",
+      "timed_out": false,
+      "world_size": 3
+    },
+    "perfect_viscous_reservoir_np4": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_reservoir_dt_last_mpi": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_dt_last_serial": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_edge_moved": 0.7379590045660361,
+        "perfect_viscous_reservoir_viscous_effect": 2.6735495328180156e-05,
+        "perfect_viscous_reservoir_worst_rel_diff": 6.902131880488026e-16
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_reservoir_matches_rust",
+      "timed_out": false,
+      "world_size": 4
+    },
+    "perfect_viscous_reservoir_np5": {
+      "attempts": 1,
+      "measured": {
+        "perfect_viscous_reservoir_dt_last_mpi": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_dt_last_serial": 2.8544398462758235e-05,
+        "perfect_viscous_reservoir_edge_moved": 0.7379590045660361,
+        "perfect_viscous_reservoir_viscous_effect": 2.6735495328180156e-05,
+        "perfect_viscous_reservoir_worst_rel_diff": 6.902131880488026e-16
+      },
+      "passed": true,
+      "test": "mpi_perfect_viscous_reservoir_matches_rust",
+      "timed_out": false,
+      "world_size": 5
+    },
     "pg2t_reservoir_np1": {
       "attempts": 1,
       "measured": {
@@ -1012,18 +1172,18 @@
     "sa_body_np3": {
       "attempts": 1,
       "measured": {
-        "sa_body_worst_cell_i": 18,
-        "sa_body_worst_cell_j": 9,
+        "sa_body_worst_cell_i": 16,
+        "sa_body_worst_cell_j": 11,
         "sa_body_worst_far_cell_i": 37,
         "sa_body_worst_far_cell_j": 16,
         "sa_body_worst_far_field_name": "nt",
-        "sa_body_worst_far_field_rel_diff": 0.07198614164451816,
+        "sa_body_worst_far_field_rel_diff": 0.07198858539424272,
         "sa_body_worst_field": "my",
-        "sa_body_worst_off_body_cell_i": 18,
-        "sa_body_worst_off_body_cell_j": 9,
+        "sa_body_worst_off_body_cell_i": 16,
+        "sa_body_worst_off_body_cell_j": 10,
         "sa_body_worst_off_body_field": "my",
-        "sa_body_worst_off_body_rel_diff": 37.83500480867639,
-        "sa_body_worst_rel_diff": 37.83500480867639
+        "sa_body_worst_off_body_rel_diff": 38.55252525049607,
+        "sa_body_worst_rel_diff": 46.85500290983717
       },
       "passed": true,
       "test": "mpi_np1_sa_body_matches_rust",
@@ -1059,13 +1219,13 @@
         "sa_body_worst_far_cell_i": 37,
         "sa_body_worst_far_cell_j": 16,
         "sa_body_worst_far_field_name": "nt",
-        "sa_body_worst_far_field_rel_diff": 0.07198858462297085,
+        "sa_body_worst_far_field_rel_diff": 0.07198858539424272,
         "sa_body_worst_field": "my",
         "sa_body_worst_off_body_cell_i": 16,
         "sa_body_worst_off_body_cell_j": 10,
         "sa_body_worst_off_body_field": "my",
-        "sa_body_worst_off_body_rel_diff": 38.552525082715974,
-        "sa_body_worst_rel_diff": 46.85500262143803
+        "sa_body_worst_off_body_rel_diff": 38.55252525049607,
+        "sa_body_worst_rel_diff": 46.85500290983717
       },
       "passed": true,
       "test": "mpi_np1_sa_body_matches_rust",

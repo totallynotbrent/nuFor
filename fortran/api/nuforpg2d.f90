@@ -300,6 +300,35 @@ contains
     eint = ev / rv - 0.5_DP * (uu*uu + vv*vv)
   end function ein_cell
 
+  ! the acoustic bound for one stage, excluding solid cells: a solid cell
+  ! is restored after the stage, so its dummy mirror velocity cannot own
+  ! the global timestep, matching rust axi::advance2d_model_capped.
+  subroutine pg2d_smax(rho, mx, my, e, nx_l, ny_, gamma, d, solid, smax)
+    integer, intent(in) :: nx_l, ny_
+    real(DP), intent(in) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
+                            my(nx_l+4, ny_), e(nx_l+4, ny_)
+    real(DP), intent(in) :: gamma
+    type(decomp_t), intent(in) :: d
+    logical, intent(in) :: solid(nx_l+4, ny_)
+    real(DP), intent(out) :: smax
+    real(DP), allocatable :: u(:,:), v(:,:), p(:,:), a(:,:)
+    real(DP) :: s_local
+    integer :: i, j
+    allocate(u(nx_l+4, ny_), v(nx_l+4, ny_), p(nx_l+4, ny_), a(nx_l+4, ny_))
+    call pg_primitives(rho, mx, my, e, nx_l, ny_, gamma, u, v, p, a)
+    s_local = 0.0_DP
+    do j = 1, ny_
+      do i = 3, nx_l+2
+        if (.not. solid(i,j)) then
+          s_local = max(s_local, max(abs(u(i,j)), abs(v(i,j))) + a(i,j))
+        end if
+      end do
+    end do
+    call global_max(s_local, smax, d)
+    deallocate(u, v, p, a)
+  end subroutine pg2d_smax
+
+
   ! the van leer limiter, matching rust axi::van_leer
   pure function vanleer(dm, dp_) result(s)
     real(DP), intent(in) :: dm, dp_

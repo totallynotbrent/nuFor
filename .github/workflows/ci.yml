@@ -227,6 +227,15 @@ jobs:
             check "$np" mpi_perfect_reservoir_matches_rust
             check "$np" mpi_perfect_body_matches_rust
           done
+          # the perfect-gas viscous lane: the euler/viscous heun step over
+          # the rank slabs against the serial rust oracle at np=1..4. the
+          # reservoir gate proves the ghost still moves the edge cell when
+          # the diffusion bound is active, and the body gate proves the
+          # solid mask and the body wall survive the rank seams.
+          for np in 1 2 3 4; do
+            check "$np" mpi_perfect_viscous_reservoir_matches_rust
+            check "$np" mpi_perfect_viscous_body_matches_rust
+          done
           # the five-species carrier gate: the seam disagreement must be
           # bitwise zero and the gather must reproduce the seed (asserted
           # inside the test)

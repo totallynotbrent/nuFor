@@ -2837,6 +2837,353 @@ fn mpi_perfect_reservoir_matches_rust_inner() {
     nufor_core::ffi_mpi::mpi_shutdown();
 }
 
+/// a perfect-gas state with a seeded density, velocity, and pressure
+/// gradient so the viscous transport path cannot pass vacuously.
+fn perfect_gradient_state(g: &nufor_core::Grid2d) -> ConservedState2d {
+    let n = g.nx * g.ny;
+    let gamma = 1.4;
+    let mut rho = vec![0.0; n];
+    let mut u = vec![0.0; n];
+    let mut v = vec![0.0; n];
+    let mut et = vec![0.0; n];
+    for j in 0..g.ny {
+        for i in 0..g.nx {
+            let k = j * g.nx + i;
+            let x = g.centers_x[k] - g.xmin;
+            let y = g.centers_y[k] - g.ymin;
+            let xf = (x / (g.xmax - g.xmin)).clamp(0.0, 1.0);
+            let yf = (y / (g.ymax - g.ymin)).clamp(0.0, 1.0);
+            rho[k] = 0.5 + 0.08 * xf + 0.03 * yf;
+            u[k] = 20.0 + 10.0 * xf;
+            v[k] = -4.0 + 6.0 * yf;
+            let p = 5.0e4 * (1.0 + 0.15 * xf - 0.08 * yf);
+            et[k] = p / (gamma - 1.0) + 0.5 * (u[k] * u[k] + v[k] * v[k]);
+        }
+    }
+    let (mx, my, e) = prim_to_cons2d(&rho, &u, &v, &et).unwrap();
+    ConservedState2d { rho, mx, my, e }
+}
+
+/// fill solid cells with the inert reference without the normal-aware
+/// band projection. the mask-only mpi contract carries the solid mask,
+/// not surface normals, so the serial oracle must use the same contract.
+fn apply_mask_solid(state: &mut ConservedState2d, mask: &[bool]) {
+    for (k, &is_solid) in mask.iter().enumerate() {
+        if is_solid {
+            state.rho[k] = 1.0;
+            state.mx[k] = 0.0;
+            state.my[k] = 0.0;
+            state.e[k] = 2.5;
+        }
+    }
+}
+
+/// the largest normalized field difference between two states.
+fn worst_state_shift(a: &ConservedState2d, b: &ConservedState2d, fluid: Option<&[bool]>) -> f64 {
+    let n = a.rho.len();
+    let mut scales = [0.0f64; 4];
+    for k in 0..n {
+        if let Some(mask) = fluid {
+            if mask[k] {
+                continue;
+            }
+        }
+        scales[0] = scales[0].max(a.rho[k].abs());
+        scales[1] = scales[1].max(a.mx[k].abs());
+        scales[2] = scales[2].max(a.my[k].abs());
+        scales[3] = scales[3].max(a.e[k].abs());
+    }
+    let scales = [
+        scales[0].max(1e-30),
+        scales[1].max(1e-30),
+        scales[2].max(1e-30),
+        scales[3].max(1e-30),
+    ];
+    let mut worst = 0.0f64;
+    for k in 0..n {
+        if let Some(mask) = fluid {
+            if mask[k] {
+                continue;
+            }
+        }
+        worst = worst
+            .max((a.rho[k] - b.rho[k]).abs() / scales[0])
+            .max((a.mx[k] - b.mx[k]).abs() / scales[1])
+            .max((a.my[k] - b.my[k]).abs() / scales[2])
+            .max((a.e[k] - b.e[k]).abs() / scales[3]);
+    }
+    worst
+}
+
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_perfect_viscous_reservoir_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_perfect_viscous_reservoir_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_perfect_viscous_reservoir_matches_rust_inner() {
+    let g = grid2d(48, 32, -1.0, 1.0, -1.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::ReservoirInflow {
+            pt: 1.0e5,
+            tt: 300.0,
+            gamma: 1.4,
+            gas_const: 287.05,
+        },
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let gamma = 1.4;
+    let model = ThermoModel::Perfect { gamma };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let mu0 = 1.716e-5;
+    let pr = 0.71;
+    let wall_temperature = 0.0;
+
+    let mut st_ref = perfect_gradient_state(&g);
+    let mut dt_ref_last = 0.0;
+    for _ in 0..nsteps {
+        let (dt, _) = advance2d_model_visc_rk2(
+            &mut st_ref,
+            &g,
+            model,
+            0.4,
+            true,
+            &bc,
+            mu0,
+            273.15,
+            110.4,
+            pr,
+            wall_temperature,
+            1,
+            None,
+        )
+        .unwrap();
+        dt_ref_last = dt;
+    }
+
+    let mut st_inviscid = perfect_gradient_state(&g);
+    for _ in 0..nsteps {
+        advance2d_model_rk2(&mut st_inviscid, &g, model, 0.4, true, &bc, 1, None).unwrap();
+    }
+    let viscous_effect = worst_state_shift(&st_ref, &st_inviscid, None);
+    assert!(
+        viscous_effect > 1.0e-12,
+        "the viscous transport path did not change the reservoir state ({viscous_effect:e})"
+    );
+
+    let st0 = perfect_gradient_state(&g);
+    let solid = vec![false; g.nx * g.ny];
+    let r = nufor_core::ffi_mpi::march_perfect_viscous2d_mpi(
+        &st0,
+        &g,
+        model,
+        &bc,
+        0.4,
+        1.0e30,
+        nsteps,
+        &solid,
+        mu0,
+        pr,
+        wall_temperature,
+    )
+    .unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    let (worst, wk) = worst_field_rel(&st_mpi, &st_ref, None);
+    let edge = st_mpi.rho[0];
+    let edge0 = st0.rho[0];
+    let moved = (edge - edge0).abs() / edge0.abs().max(1e-30);
+    println!(
+        "perfect viscous reservoir mpi-vs-rust worst per-field rel diff: {worst:.3e} at i={} j={}",
+        wk % g.nx,
+        wk / g.nx
+    );
+    println!(
+        "perfect viscous reservoir edge rho moved by {moved:.3e}; viscous effect {viscous_effect:.3e}"
+    );
+    assert!(
+        moved > 1e-6,
+        "the reservoir ghost did not change the edge cell, the gate would be vacuous"
+    );
+    mpi_report::number("perfect_viscous_reservoir_worst_rel_diff", worst);
+    mpi_report::number("perfect_viscous_reservoir_edge_moved", moved);
+    mpi_report::number("perfect_viscous_reservoir_viscous_effect", viscous_effect);
+    mpi_report::number("perfect_viscous_reservoir_dt_last_serial", dt_ref_last);
+    mpi_report::number("perfect_viscous_reservoir_dt_last_mpi", r.dt_last);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert!(
+        worst <= 1.0e-10,
+        "fortran perfect-gas viscous reservoir lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_perfect_viscous_body_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_perfect_viscous_body_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_perfect_viscous_body_matches_rust_inner() {
+    let (nx, ny) = (48usize, 32usize);
+    let n = nx * ny;
+    let g = grid2d(nx, ny, 0.0, 1.0, 0.0, 1.0).unwrap();
+    let bc = Boundaries2d {
+        west: Bc2d::Transmissive,
+        east: Bc2d::Transmissive,
+        south: Bc2d::Transmissive,
+        north: Bc2d::Transmissive,
+    };
+    let gamma = 1.4;
+    let model = ThermoModel::Perfect { gamma };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let mu0 = 1.716e-5;
+    let pr = 0.71;
+    let wall_temperature = 0.0;
+
+    // the rectangle lies on exact cell faces: x=16/48..32/48 and
+    // y=8/32..24/32. the mask-only mpi contract can represent this body
+    // exactly, unlike a rounded shape whose surface cuts cell faces.
+    // the box is centred on the domain midpoint: the sdf subtracts the
+    // half-extent from the distance to the centre, so the solid spans
+    // x in [1/3, 2/3] and y in [1/4, 3/4]. both land on cell faces of
+    // the 48x32 grid, and the body stays clear of every domain edge.
+    let (cx, cy, hx, hy) = (0.5f64, 0.5f64, 1.0 / 6.0, 0.25f64);
+    let dist = move |x: f64, y: f64| {
+        let qx = (x - cx).abs() - hx;
+        let qy = (y - cy).abs() - hy;
+        let outside = qx.max(0.0).hypot(qy.max(0.0));
+        outside + qx.max(qy).min(0.0)
+    };
+    let band = 1.5 * g.dx.min(g.dy);
+    let mask = nufor_core::body_cache(&g, &dist, band).mask.clone();
+    let nsolid = mask.iter().filter(|&&solid| solid).count();
+    assert!(
+        nsolid > 0 && nsolid < n,
+        "the fixture body must punch into the channel (nsolid = {nsolid})"
+    );
+
+    let mut st_ref = perfect_gradient_state(&g);
+    apply_mask_solid(&mut st_ref, &mask);
+    for _ in 0..nsteps {
+        advance2d_model_visc_rk2(
+            &mut st_ref,
+            &g,
+            model,
+            0.4,
+            true,
+            &bc,
+            mu0,
+            273.15,
+            110.4,
+            pr,
+            wall_temperature,
+            1,
+            Some(&dist),
+        )
+        .unwrap();
+    }
+
+    let mut st_inviscid = perfect_gradient_state(&g);
+    apply_mask_solid(&mut st_inviscid, &mask);
+    for _ in 0..nsteps {
+        advance2d_model_rk2(&mut st_inviscid, &g, model, 0.4, true, &bc, 1, Some(&dist)).unwrap();
+    }
+    let viscous_effect = worst_state_shift(&st_ref, &st_inviscid, Some(&mask));
+    assert!(
+        viscous_effect > 1.0e-12,
+        "the viscous transport path did not change the body-adjacent state ({viscous_effect:e})"
+    );
+
+    let mut st0 = perfect_gradient_state(&g);
+    apply_mask_solid(&mut st0, &mask);
+    let r = nufor_core::ffi_mpi::march_perfect_viscous2d_mpi(
+        &st0,
+        &g,
+        model,
+        &bc,
+        0.4,
+        1.0e30,
+        nsteps,
+        &mask,
+        mu0,
+        pr,
+        wall_temperature,
+    )
+    .unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    let mut worst_frozen = 0.0f64;
+    for (k, &solid) in mask.iter().enumerate() {
+        if solid {
+            worst_frozen = worst_frozen
+                .max((st_mpi.rho[k] - st0.rho[k]).abs())
+                .max((st_mpi.mx[k] - st0.mx[k]).abs())
+                .max((st_mpi.my[k] - st0.my[k]).abs())
+                .max((st_mpi.e[k] - st0.e[k]).abs());
+        }
+    }
+    let (worst, wk) = worst_field_rel(&st_mpi, &st_ref, Some(&mask));
+    println!(
+        "perfect viscous body mpi-vs-rust worst per-field rel diff: {worst:.3e} at i={} j={}",
+        wk % g.nx,
+        wk / g.nx
+    );
+    println!(
+        "perfect viscous body frozen residual {worst_frozen:.3e}; viscous effect {viscous_effect:.3e}"
+    );
+    mpi_report::number("perfect_viscous_body_worst_rel_diff", worst);
+    mpi_report::number("perfect_viscous_body_solid_frozen_residual", worst_frozen);
+    mpi_report::number("perfect_viscous_body_viscous_effect", viscous_effect);
+    mpi_report::integer("perfect_viscous_body_solid_cells", nsolid as i64);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert_eq!(
+        worst_frozen, 0.0,
+        "a solid cell moved under the perfect-gas viscous march ({worst_frozen:e})"
+    );
+    // the body-wall viscous stencil crosses languages, so the gate keeps
+    // the project body tolerance rather than the inviscid roundoff bound.
+    assert!(
+        worst <= 1.0e-7,
+        "fortran perfect-gas viscous body lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
 /// the eqair reservoir gate: a subsonic reservoir feeds the west edge, and
 /// the ghost has to be re-derived from the edge cell's own closure value on
 /// every stage. the eqair lane reconstructs internal energy per mass, so

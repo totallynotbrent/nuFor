@@ -12,7 +12,8 @@ use nufor_config::{
 };
 use nufor_core::ffi_mpi::{
     march_comb_2d_mpi, march_euler2d_mpi, march_park5_2d_mpi_body, march_perfect2d_mpi,
-    march_rans2d_mpi, march_viscous2d_mpi, mpi_bcast_state, mpi_launched, mpi_rank, mpi_shutdown,
+    march_perfect_viscous2d_mpi, march_rans2d_mpi, march_viscous2d_mpi, mpi_bcast_state,
+    mpi_launched, mpi_rank, mpi_shutdown,
 };
 use nufor_core::{
     advance2d_axi_lts, advance2d_axi_rk2, advance2d_model_rk2, advance2d_model_visc_lts,
@@ -2798,11 +2799,12 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
     // the mpi planar branch: the fortran core marches the euler lane over
     // the rank slabs. the eqair lane uses the eqair kernel; the plain
     // perfect-gas lane uses its own kernel (nuforpg2d), never the eqair
-    // one. the viscous and sa lanes stay on the serial rust march until
-    // their perfect-gas fortran ports land.
+    // one. the perfect-gas laminar viscous lane has its own port too;
+    // the perfect-gas sa lane stays on the serial rust march until its
+    // fortran port lands.
     let mpi_euler_lane = matches!(model, ThermoModel::EqAir { .. })
         || (matches!(model, ThermoModel::Perfect { .. })
-            && cfg.physics.mu.map_or(true, |m| m == 0.0));
+            && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam));
     if mpi_launched()
         && mpi_euler_lane
         && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam || rans_sa)
@@ -2846,20 +2848,39 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
                     pr_t,
                     tw,
                 ),
-                (Some(m), None) => march_viscous2d_mpi(
-                    &st,
-                    &g,
-                    model,
-                    &bc,
-                    cfl,
-                    f64::INFINITY,
-                    1,
-                    &solid_mask,
-                    *m,
-                    pr,
-                    tw,
-                )
-                .map(|r| (r, None)),
+                (Some(m), None) => {
+                    // the perfect-gas viscous lane has its own fortran
+                    // kernel; the eqair lane uses the eqair one.
+                    let r = match model {
+                        ThermoModel::Perfect { .. } => march_perfect_viscous2d_mpi(
+                            &st,
+                            &g,
+                            model,
+                            &bc,
+                            cfl,
+                            f64::INFINITY,
+                            1,
+                            &solid_mask,
+                            *m,
+                            pr,
+                            tw,
+                        ),
+                        _ => march_viscous2d_mpi(
+                            &st,
+                            &g,
+                            model,
+                            &bc,
+                            cfl,
+                            f64::INFINITY,
+                            1,
+                            &solid_mask,
+                            *m,
+                            pr,
+                            tw,
+                        ),
+                    };
+                    r.map(|r| (r, None))
+                }
                 (None, _) => {
                     // the perfect-gas lane runs its own fortran kernel
                     // (nuforpg2d); the eqair lane runs the eqair one.

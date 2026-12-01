@@ -148,24 +148,43 @@ fn run_mpi(dir: &Path, case: &str, np: usize) -> Output {
     cmd.output().unwrap()
 }
 
-/// a perfect-gas case: the mesh, the closure, the initial state, the
-/// boundary kinds and the restart path. the caller supplies the boundary
-/// block and the optional body block.
-fn perfect_case(
-    left: &str,
-    right: &str,
-    bottom: &str,
-    top: &str,
-    inflow_state: Option<&str>,
-    body: Option<&str>,
-    restart_out: &str,
-) -> String {
+/// the case layout: the boundary kinds, the optional inflow and body
+/// blocks, the restart path, and an optional viscosity. a laminar viscous
+/// case adds `mu` and `pr` to the physics block, which is what routes the
+/// command line onto the perfect-gas viscous lane.
+struct CaseSpec {
+    left: &'static str,
+    right: &'static str,
+    bottom: &'static str,
+    top: &'static str,
+    inflow_state: Option<&'static str>,
+    body: Option<&'static str>,
+    restart_out: &'static str,
+    mu: Option<f64>,
+}
+
+/// the perfect-gas case file for the given layout.
+fn perfect_case(spec: CaseSpec) -> String {
+    let CaseSpec {
+        left,
+        right,
+        bottom,
+        top,
+        inflow_state,
+        body,
+        restart_out,
+        mu,
+    } = spec;
     let mut s = String::new();
     s.push_str("schema_version = 1\n\n");
     s.push_str("[metadata]\nname = \"pg-mpi-cli\"\n\n");
     s.push_str(
-        "[physics]\nequations = \"euler_2d\"\ngamma = 1.4\ngas_constant = 287.05\neos = \"perfect\"\n\n",
+        "[physics]\nequations = \"euler_2d\"\ngamma = 1.4\ngas_constant = 287.05\neos = \"perfect\"\n",
     );
+    if let Some(m) = mu {
+        s.push_str(&format!("mu = {m:e}\npr = 0.72\n"));
+    }
+    s.push('\n');
     s.push_str(
         "[mesh]\nnx = 64\nny = 48\nx0 = 0.0\nx1 = 1.0\ny0 = 0.0\ny1 = 1.0\nsource = \"uniform\"\n\n",
     );
@@ -255,15 +274,16 @@ fn serial_restart(dir: &Path, case_toml: &str) -> Vec<Vec<f64>> {
 /// counts, and must stay within roundoff of the serial rust march.
 #[test]
 fn perfect_gas_cli_is_rank_invariant_and_matches_serial() {
-    let case = perfect_case(
-        "supersonic_inflow",
-        "supersonic_outflow",
-        "slip_wall",
-        "supersonic_outflow",
-        Some("[boundaries.inflow_state]\nrho = 1.2\nu = 400.0\np = 101325.0\n"),
-        None,
-        "restart.nuf2",
-    );
+    let case = perfect_case(CaseSpec {
+        left: "supersonic_inflow",
+        right: "supersonic_outflow",
+        bottom: "slip_wall",
+        top: "supersonic_outflow",
+        inflow_state: Some("[boundaries.inflow_state]\nrho = 1.2\nu = 400.0\np = 101325.0\n"),
+        body: None,
+        restart_out: "restart.nuf2",
+        mu: None,
+    });
     let (dir, mpi_bytes) = rank_restarts("pg_plain", &case);
 
     // across rank counts: byte for byte.
@@ -291,15 +311,16 @@ fn perfect_gas_cli_is_rank_invariant_and_matches_serial() {
 /// the serial oracle would then match the transmissive ghost too.
 #[test]
 fn perfect_gas_reservoir_inflow_is_rank_invariant_and_moves_the_edge() {
-    let case = perfect_case(
-        "reservoir_inflow",
-        "supersonic_outflow",
-        "slip_wall",
-        "supersonic_outflow",
-        Some(RESERVOIR_STATE),
-        None,
-        "restart.nuf2",
-    );
+    let case = perfect_case(CaseSpec {
+        left: "reservoir_inflow",
+        right: "supersonic_outflow",
+        bottom: "slip_wall",
+        top: "supersonic_outflow",
+        inflow_state: Some(RESERVOIR_STATE),
+        body: None,
+        restart_out: "restart.nuf2",
+        mu: None,
+    });
     let (dir, mpi_bytes) = rank_restarts("pg_res", &case);
 
     for np in 2..=4usize {
@@ -338,19 +359,79 @@ fn perfect_gas_reservoir_inflow_is_rank_invariant_and_moves_the_edge() {
     assert!(vtk.contains("SCALARS density double 1"));
 }
 
+/// the perfect-gas viscous lane under mpirun: the euler/viscous heun step
+/// over the rank slabs must be byte-identical across rank counts, and it
+/// must stay close to the serial rust viscous march.
+///
+/// the liveness check runs the same case without a viscosity and compares
+/// it against the viscous run. the diffusion is a small effect on this
+/// seed, so a parity gate alone could pass on a lane that silently ran the
+/// inviscid kernel.
+#[test]
+fn perfect_gas_viscous_cli_is_rank_invariant_and_matches_serial() {
+    let inflow = Some("[boundaries.inflow_state]\nrho = 1.2\nu = 400.0\np = 101325.0\n");
+    let case = perfect_case(CaseSpec {
+        left: "supersonic_inflow",
+        right: "supersonic_outflow",
+        bottom: "slip_wall",
+        top: "supersonic_outflow",
+        inflow_state: inflow,
+        body: None,
+        restart_out: "restart.nuf2",
+        mu: Some(1.716e-5),
+    });
+    let inviscid_case = perfect_case(CaseSpec {
+        left: "supersonic_inflow",
+        right: "supersonic_outflow",
+        bottom: "slip_wall",
+        top: "supersonic_outflow",
+        inflow_state: inflow,
+        body: None,
+        restart_out: "restart.nuf2",
+        mu: None,
+    });
+    let (dir, mpi_bytes) = rank_restarts("pg_visc", &case);
+
+    for np in 2..=4usize {
+        assert_eq!(
+            mpi_bytes[0],
+            mpi_bytes[np - 1],
+            "np=1 and np={np} restart bytes differ: the viscous lane changed with the rank split"
+        );
+    }
+
+    let serial = serial_restart(&dir, &case);
+    let mpi = restart_planes(&mpi_bytes[0]).expect("mpi restart layout");
+    let worst = worst_field_rel(&serial, &mpi);
+    assert!(
+        worst < 1.0e-8,
+        "the viscous case drifted from the serial rust march: worst relative difference {worst:e}"
+    );
+
+    // the viscosity has to have changed the field, or the parity above
+    // says nothing about the viscous lane at all.
+    let inviscid = serial_restart(&dir, &inviscid_case);
+    let effect = worst_field_rel(&inviscid, &mpi);
+    assert!(
+        effect > 1.0e-9,
+        "the viscous run matched the inviscid run (effect {effect:e}): the viscous lane did not run"
+    );
+}
+
 /// the body mask must cross the rank seams: a solid circle in a domain
 /// split across ranks has to produce the same field at every count.
 #[test]
 fn perfect_gas_body_mask_is_rank_invariant() {
-    let case = perfect_case(
-        "supersonic_inflow",
-        "supersonic_outflow",
-        "slip_wall",
-        "supersonic_outflow",
-        Some("[boundaries.inflow_state]\nrho = 1.2\nu = 400.0\np = 101325.0\n"),
-        Some(SPHERE_BODY),
-        "restart.nuf2",
-    );
+    let case = perfect_case(CaseSpec {
+        left: "supersonic_inflow",
+        right: "supersonic_outflow",
+        bottom: "slip_wall",
+        top: "supersonic_outflow",
+        inflow_state: Some("[boundaries.inflow_state]\nrho = 1.2\nu = 400.0\np = 101325.0\n"),
+        body: Some(SPHERE_BODY),
+        restart_out: "restart.nuf2",
+        mu: None,
+    });
     let (dir, mpi_bytes) = rank_restarts("pg_body", &case);
 
     for np in 2..=4usize {

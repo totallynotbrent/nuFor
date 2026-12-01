@@ -74,14 +74,16 @@ if [ -n "$mpi_bin" ]; then
   for gate in mpi_np1_matches_rust_sod2d mpi_np1_matches_rust_uniform_eqair \
               mpi_np1_visc_matches_rust mpi_np1_matches_rust_capsule \
               mpi_np1_sa_matches_rust mpi_perfect_matches_rust_sod2d \
-              mpi_perfect_reservoir_matches_rust mpi_perfect_body_matches_rust; do
+              mpi_perfect_reservoir_matches_rust mpi_perfect_body_matches_rust \
+              mpi_perfect_viscous_reservoir_matches_rust \
+              mpi_perfect_viscous_body_matches_rust; do
     if ! "$mpi_bin" --exact "$gate" --nocapture --ignored >/tmp/reg_mpi 2>&1; then
       echo "FAIL: mpi gate $gate"
       grep -E "worst rel diff|panicked" /tmp/reg_mpi | head -3
       fails=$((fails+1))
     fi
   done
-  echo "  mpi gates: 8 run in their own process"
+  echo "  mpi gates: 10 run in their own process"
 fi
 
 echo "== case gates =="

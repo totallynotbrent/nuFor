@@ -79,6 +79,12 @@ PERFECT_LANE = "perfect"
 PERFECT_RESERVOIR_LANE = "perfect_reservoir"
 PERFECT_BODY_LANE = "perfect_body"
 
+# the perfect-gas viscous lane: the reservoir ghost must still cross the
+# rank seam when the diffusion bound is active, and the body-adjacent
+# viscous wall must match the serial oracle at every rank count.
+PERFECT_VISCOUS_RESERVOIR_LANE = "perfect_viscous_reservoir"
+PERFECT_VISCOUS_BODY_LANE = "perfect_viscous_body"
+
 # the equilibrium-air reservoir lane: the ghost is re-derived from the
 # edge cell on every stage, so the rank seam has to carry that state.
 EQAIR_RESERVOIR_LANE = "eqair_reservoir"
@@ -239,6 +245,8 @@ def main():
         PERFECT_LANE: "mpi_perfect_matches_rust_sod2d",
         PERFECT_RESERVOIR_LANE: "mpi_perfect_reservoir_matches_rust",
         PERFECT_BODY_LANE: "mpi_perfect_body_matches_rust",
+        PERFECT_VISCOUS_RESERVOIR_LANE: "mpi_perfect_viscous_reservoir_matches_rust",
+        PERFECT_VISCOUS_BODY_LANE: "mpi_perfect_viscous_body_matches_rust",
         EQAIR_RESERVOIR_LANE: "mpi_eqair_reservoir_matches_rust",
         TWOT_RESERVOIR_LANE: "mpi_2t_reservoir_matches_rust",
         PG2T_RESERVOIR_LANE: "mpi_pg2t_reservoir_matches_rust",
@@ -400,6 +408,47 @@ def main():
         check(
             f"perfect_body_mask_was_not_empty_at_np{np_value}",
             float(perfect_body["measured"].get("perfect_body_solid_cells", 0.0)) > 0.0,
+        )
+        perfect_visc_res = results[f"{PERFECT_VISCOUS_RESERVOIR_LANE}_np{np_value}"]
+        check(
+            f"perfect_viscous_reservoir_matches_the_serial_oracle_at_np{np_value}",
+            perfect_visc_res["passed"]
+            and float(
+                perfect_visc_res["measured"].get("perfect_viscous_reservoir_worst_rel_diff", 1.0)
+            )
+            <= 1.0e-10,
+        )
+        check(
+            f"perfect_viscous_reservoir_actually_moves_the_edge_at_np{np_value}",
+            float(
+                perfect_visc_res["measured"].get("perfect_viscous_reservoir_edge_moved", 0.0)
+            )
+            > 1.0e-6,
+        )
+        perfect_visc_body = results[f"{PERFECT_VISCOUS_BODY_LANE}_np{np_value}"]
+        check(
+            f"perfect_viscous_body_matches_the_serial_oracle_at_np{np_value}",
+            perfect_visc_body["passed"]
+            and float(
+                perfect_visc_body["measured"].get("perfect_viscous_body_worst_rel_diff", 1.0)
+            )
+            <= 1.0e-7,
+        )
+        check(
+            f"perfect_viscous_body_keeps_the_solid_frozen_at_np{np_value}",
+            float(
+                perfect_visc_body["measured"].get(
+                    "perfect_viscous_body_solid_frozen_residual", 1.0
+                )
+            )
+            == 0.0,
+        )
+        check(
+            f"perfect_viscous_body_actually_transports_at_np{np_value}",
+            float(
+                perfect_visc_body["measured"].get("perfect_viscous_body_viscous_effect", 0.0)
+            )
+            > 1.0e-12,
         )
         eqair_res = results[f"{EQAIR_RESERVOIR_LANE}_np{np_value}"]
         check(

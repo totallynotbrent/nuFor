@@ -212,11 +212,14 @@ to the serial Rust march:
   states at np=1, 2, 3, and 4
 - the plain perfect-gas planar lane against the serial Rust oracle, at
   np=1 through np=4
-- the command-line perfect-gas lane, plain, reservoir and body-mask
-  variants, at np=1 through np=4: byte-identical restart files across the
-  rank counts, a roundoff-level difference against the serial Rust march,
-  and a branch marker on every run so a fallback to the serial lane fails
-  the gate
+- the perfect-gas viscous lane, reservoir and body variants: the worst
+  per-field relative difference is 6.902e-16 on the reservoir and 1.231e-8
+  on the body, the same at every rank count from np=1 to np=5
+- the command-line perfect-gas lane, plain, reservoir, body-mask and
+  viscous variants, at np=1 through np=4: byte-identical restart files
+  across the rank counts, a roundoff-level difference against the serial
+  Rust march, and a branch marker on every run so a fallback to the serial
+  lane fails the gate
 - the command-line equilibrium-air viscous and SA lanes with a body on a
   rank seam, at np=1 through np=4: byte-identical restart files across the
   rank counts, in `mpi_cli_body_seam.rs`
@@ -249,7 +252,8 @@ collected gate artefact lives in `cases/mpi-parity/gates.json`, and
 `cases/mpi-parity/verify_committed_gate.py` re-judges it without spending
 nine minutes of MPI time; pass `--rerun` to regenerate it from the built
 binaries and compare every number. The matrix covers the plain
-perfect-gas lane and its reservoir and body-mask variants alongside the
+perfect-gas lane and its reservoir and body-mask variants, the perfect-gas
+viscous lane with its own reservoir and body gates, alongside the
 equilibrium-air reservoir lane, and the reservoir boundary in both
 two-temperature lanes, so the published artefact carries the seam evidence
 for every boundary the two closures support.
@@ -315,6 +319,53 @@ The gathered state is byte-identical at np=1, 2, 3, and 4 (md5
 `cc3c97e5576929227445a0851599d0ff`, 131072 bytes). The rank seam moves the
 halo and nothing else, so the arithmetic has to land on the same bits at
 every decomposition.
+
+## The perfect-gas viscous lane
+
+The laminar viscous march used to stop at the perfect-gas closure. The
+equilibrium-air viscous kernel reads its transport properties from the CEA
+closure temperature, so it cannot serve the perfect-gas lane, where the
+temperature comes from `p/(rho R)`. The perfect-gas viscous step therefore
+has its own bridge: `nfor_mpi_step_pg_visc` in
+`fortran/api/nuforpg2dmpi.f90`, driven by
+`march_perfect_viscous2d_mpi` in `crates/nufor-core/src/ffi_mpi.rs`.
+
+The step is the same four-stage sequence the serial Rust march
+`advance2d_model_visc_rk2` uses: Euler stage one, viscous add, Euler stage
+two, viscous add, Heun average. The viscosity is sampled once at step entry
+from the Sutherland law on the perfect-gas temperature, and both stages
+reuse it. The explicit diffusion bound is the per-cell maximum of `mu/rho`
+over the owned cells, not the global viscosity paired with the global
+density minimum. Solid cells are excluded from the acoustic bound and
+restored after each viscous sub-step, so the body scaffolding stays frozen
+while the fluid around it moves.
+
+Two gates cover it. The reservoir gate proves the pressure-derived ghost
+still crosses the rank seam with the diffusion bound active: the worst
+per-field relative difference against the serial Rust oracle is 6.902e-16
+at np=1 through np=5, and the edge cell's density moves by 74% over the
+march. The body gate puts a grid-aligned rectangle in the channel and
+compares the body-adjacent viscous wall against the serial oracle: the worst
+difference is 1.231e-8 at np=1 through np=5, the solid cells stay frozen to
+0.0, and the viscous transport moves the fluid next to the wall by 2.522e-5,
+so the gate cannot pass on an inert field.
+
+The command line routes the perfect-gas viscous case onto the same bridge,
+so `mpirun -np N nufor run case.toml` with a `mu` set and no turbulence
+model takes the Fortran lane. The command-level gate in
+`crates/nufor-cli/tests/mpi_cli_parity.rs` marches the case on disk at
+np=1 through np=4 and asserts the restart files are byte-identical across
+the rank counts and within 1e-8 of the serial Rust march. It also runs the
+same case without a viscosity and compares the two, because the diffusion
+is a small effect on that seed and a parity gate alone would pass on a
+lane that silently ran the inviscid kernel.
+
+The body number is not the roundoff floor the inviscid perfect-gas gates
+reach. The residual sits on one fluid-fluid face immediately beside the
+rectangle, and it is the same at every rank count, so it is a cross-language
+difference in the body-adjacent viscous stencil rather than a seam effect.
+The gate keeps the 1e-7 body tolerance until that face is matched term for
+term.
 
 ## The command-line lane
 
