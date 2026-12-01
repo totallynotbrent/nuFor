@@ -251,16 +251,28 @@ is chosen because at that count the outermost rank owns no body cell. The
 collected gate artefact lives in `cases/mpi-parity/gates.json`, and
 `cases/mpi-parity/verify_committed_gate.py` re-judges it without spending
 the MPI time; pass `--rerun` to regenerate it from the built binaries and
-compare every number. The committed artefact carries 230 passing checks
-over seventeen lanes at five rank counts. The matrix covers the plain
+compare every number. The committed artefact carries 245 passing checks
+over eighteen lanes at five rank counts. The matrix covers the plain
 perfect-gas lane and its reservoir and body-mask variants, the perfect-gas
 viscous lane with its own reservoir and body gates, the perfect-gas coupled
 SA lane with its own reservoir and body gates, alongside the
 equilibrium-air reservoir lane, the equilibrium-air viscous lane with a
-reservoir inflow, the equilibrium-air coupled SA lane with a
-reservoir inflow, and the reservoir boundary in both two-temperature
+reservoir inflow, the equilibrium-air coupled SA lane with its reservoir
+and body-mask gates, and the reservoir boundary in both two-temperature
 lanes, so the published artefact carries the seam evidence for every
-boundary the two closures support.
+boundary the two closures support. Every closure, lane and boundary
+combination now has a gate.
+
+The equilibrium-air coupled SA body gate closed the last pairing, and it
+exposed a second real defect in the Fortran MPI step. The perfect-gas SA
+step restores the solid cells to their step-entry state at four points in
+each step: before the eddy viscosity is formed, after the viscous add, and
+the stage-2 equivalents. The equilibrium-air SA step restored them nowhere,
+so a body cell drifted by 0.681 while the serial oracle held it frozen.
+The residual was rank-invariant at every count, because the defect was in
+the scheme and not in the decomposition. Adding the same four restores
+closes it: the lane now sits at 3.947e-14 across np=1 through np=5 with
+the solid residual at exactly zero.
 
 The equilibrium-air viscous reservoir lane was the last seam the matrix
 was missing, and finding it exposed a real defect in the Fortran MPI step.
@@ -284,7 +296,7 @@ effects can muddy the cause. Setting `NF_GATE_NOPERT=1` on the SA gate runs
 it against the unperturbed uniform seed, which is the degenerate regime the
 CLI e2e comparison rides on.
 
-The local gate in `tools/regression.sh` runs the same sixteen lanes under
+The local gate in `tools/regression.sh` runs the same seventeen lanes under
 mpirun at np=1, np=2, and np=4. It used to invoke the gate binary bare,
 which put the whole suite on a single rank: no rank seam, no halo exchange,
 no gather, and no global time-step reduction. The bare run could therefore

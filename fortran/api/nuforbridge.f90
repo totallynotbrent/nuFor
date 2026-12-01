@@ -121,6 +121,29 @@ contains
     end if
   end subroutine
 
+  ! restore solid scaffolding after a viscous sub-step. the serial
+  ! oracle freezes solid cells after each stage: the momentum goes to
+  ! zero and the density and energy return to the step-entry state.
+  subroutine restore_eqair_solids(rho, mx, my, e, rho0, mx0, my0, e0, solid, nx_l, ny_)
+    integer, intent(in) :: nx_l, ny_
+    real(RP), intent(inout) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
+                              my(nx_l+4, ny_), e(nx_l+4, ny_)
+    real(RP), intent(in) :: rho0(nx_l+4, ny_), mx0(nx_l+4, ny_), &
+                            my0(nx_l+4, ny_), e0(nx_l+4, ny_)
+    logical, intent(in) :: solid(nx_l+4, ny_)
+    integer :: j, i
+    do j = 1, ny_
+      do i = 3, nx_l+2
+        if (solid(i,j)) then
+          rho(i,j) = rho0(i,j)
+          mx(i,j) = 0.0_RP
+          my(i,j) = 0.0_RP
+          e(i,j) = e0(i,j)
+        end if
+      end do
+    end do
+  end subroutine restore_eqair_solids
+
   ! re-seed the ghost columns of the eqair reservoir boundary from the
   ! reservoir instead of copying the edge cell. the eqair reservoir ghost
   ! keeps the edge cell's own density and internal energy and takes only
@@ -601,6 +624,12 @@ contains
     call reseed_edge_ghosts(m1, nx_l, ny_)
     call reseed_edge_ghosts(my1, nx_l, ny_)
     call reseed_edge_ghosts(e1, nx_l, ny_)
+    ! the solid interior goes back to its step-entry state before the
+    ! eddy viscosity is formed. rust restores the solids inside its
+    ! euler stage, so the eddy viscosity there reads the restored
+    ! density; without this the two sides form mu_t from different
+    ! solid-cell densities.
+    call restore_eqair_solids(r1, m1, my1, e1, rin, min_, myin, ein, sl, nx_l, ny_)
     call eddy_mu_t_slab(ntin, r1, mu0, mu_c, nx_l, ny_, 0, mu_t1)
     call halo_exchange_plane(mu_c, nx_l, ny_)
     call viscous_add_slab2(r1, m1, my1, e1, nx_l, ny_, dx, dy, dt1, &
@@ -608,6 +637,10 @@ contains
                            pr, pr_t, tw, gamma, r_gas, 0, bc_s, bc_n, &
                            g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
                            sl, g_decomp%nranks)
+    ! the solid interior goes back to its step-entry state before the
+    ! halo exchange, so the ghost columns a neighbour reads carry the
+    ! same restored values the interior cells hold.
+    call restore_eqair_solids(r1, m1, my1, e1, rin, min_, myin, ein, sl, nx_l, ny_)
     call halo_exchange_cons(r1, m1, my1, e1, nx_l, ny_)
     call reseed_edge_ghosts(r1, nx_l, ny_)
     call reseed_edge_ghosts(m1, nx_l, ny_)
@@ -640,13 +673,17 @@ contains
     ! stage-2 eddy viscosity: rust's mu_t2 = mu_t_of(&t1.nu_tilde, &s1.rho)
     ! runs AFTER the stage-2 euler mutated s1, so the rho field is the
     ! post-euler r2 and the nu_tilde field is the stage-1 transported nt1.
+    ! the solid interior goes back to its stage-entry state before the
+    ! eddy viscosity is formed, matching the stage-1 ordering.
+    call restore_eqair_solids(r2, m2, my2_, e2_, r1, m1, my1, e1, sl, nx_l, ny_)
     call eddy_mu_t_slab(nt1, r2, mu0, mu_c, nx_l, ny_, 0, mu_t2)
     call halo_exchange_plane(mu_c, nx_l, ny_)
     call viscous_add_slab2(r2, m2, my2_, e2_, nx_l, ny_, dx, dy, dt2, &
                            mu_c, mu_t2, .true., mu0, t0_ref, s_par, &
                            pr, pr_t, tw, gamma, r_gas, 0, bc_s, bc_n, &
-                           g_decomp%west_domain_edge, g_decomp%east_domain_edge,&
+                           g_decomp%west_domain_edge, g_decomp%east_domain_edge, &
                            sl, g_decomp%nranks)
+    call restore_eqair_solids(r2, m2, my2_, e2_, r1, m1, my1, e1, sl, nx_l, ny_)
     call halo_exchange_cons(r2, m2, my2_, e2_, nx_l, ny_)
     call reseed_edge_ghosts(r2, nx_l, ny_)
     call reseed_edge_ghosts(m2, nx_l, ny_)

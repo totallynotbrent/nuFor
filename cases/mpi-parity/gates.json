@@ -15,6 +15,21 @@
     "eqair_reservoir_matches_the_serial_oracle_at_np3": true,
     "eqair_reservoir_matches_the_serial_oracle_at_np4": true,
     "eqair_reservoir_matches_the_serial_oracle_at_np5": true,
+    "eqair_sa_body_actually_transports_at_np1": true,
+    "eqair_sa_body_actually_transports_at_np2": true,
+    "eqair_sa_body_actually_transports_at_np3": true,
+    "eqair_sa_body_actually_transports_at_np4": true,
+    "eqair_sa_body_actually_transports_at_np5": true,
+    "eqair_sa_body_matches_the_serial_oracle_at_np1": true,
+    "eqair_sa_body_matches_the_serial_oracle_at_np2": true,
+    "eqair_sa_body_matches_the_serial_oracle_at_np3": true,
+    "eqair_sa_body_matches_the_serial_oracle_at_np4": true,
+    "eqair_sa_body_matches_the_serial_oracle_at_np5": true,
+    "eqair_sa_body_solids_stay_frozen_at_np1": true,
+    "eqair_sa_body_solids_stay_frozen_at_np2": true,
+    "eqair_sa_body_solids_stay_frozen_at_np3": true,
+    "eqair_sa_body_solids_stay_frozen_at_np4": true,
+    "eqair_sa_body_solids_stay_frozen_at_np5": true,
     "eqair_sa_reservoir_actually_moves_the_edge_at_np1": true,
     "eqair_sa_reservoir_actually_moves_the_edge_at_np2": true,
     "eqair_sa_reservoir_actually_moves_the_edge_at_np3": true,
@@ -349,6 +364,86 @@
       },
       "passed": true,
       "test": "mpi_eqair_reservoir_matches_rust",
+      "timed_out": false,
+      "world_size": 5
+    },
+    "eqair_sa_body_np1": {
+      "attempts": 1,
+      "measured": {
+        "eqair_sa_body_nu_tilde_moved": 0.0037671363378419917,
+        "eqair_sa_body_solid_cells": 256,
+        "eqair_sa_body_solid_frozen_residual": 0.0,
+        "eqair_sa_body_worst_cell_i": 37,
+        "eqair_sa_body_worst_cell_j": 23,
+        "eqair_sa_body_worst_field": "mx",
+        "eqair_sa_body_worst_rel_diff": 3.9467199573454295e-14
+      },
+      "passed": true,
+      "test": "mpi_eqair_sa_body_matches_rust",
+      "timed_out": false,
+      "world_size": 1
+    },
+    "eqair_sa_body_np2": {
+      "attempts": 1,
+      "measured": {
+        "eqair_sa_body_nu_tilde_moved": 0.0037671363378419917,
+        "eqair_sa_body_solid_cells": 256,
+        "eqair_sa_body_solid_frozen_residual": 0.0,
+        "eqair_sa_body_worst_cell_i": 37,
+        "eqair_sa_body_worst_cell_j": 23,
+        "eqair_sa_body_worst_field": "mx",
+        "eqair_sa_body_worst_rel_diff": 3.9467199573454295e-14
+      },
+      "passed": true,
+      "test": "mpi_eqair_sa_body_matches_rust",
+      "timed_out": false,
+      "world_size": 2
+    },
+    "eqair_sa_body_np3": {
+      "attempts": 1,
+      "measured": {
+        "eqair_sa_body_nu_tilde_moved": 0.0037671363378419917,
+        "eqair_sa_body_solid_cells": 256,
+        "eqair_sa_body_solid_frozen_residual": 0.0,
+        "eqair_sa_body_worst_cell_i": 37,
+        "eqair_sa_body_worst_cell_j": 23,
+        "eqair_sa_body_worst_field": "mx",
+        "eqair_sa_body_worst_rel_diff": 3.9467199573454295e-14
+      },
+      "passed": true,
+      "test": "mpi_eqair_sa_body_matches_rust",
+      "timed_out": false,
+      "world_size": 3
+    },
+    "eqair_sa_body_np4": {
+      "attempts": 1,
+      "measured": {
+        "eqair_sa_body_nu_tilde_moved": 0.0037671363378419917,
+        "eqair_sa_body_solid_cells": 256,
+        "eqair_sa_body_solid_frozen_residual": 0.0,
+        "eqair_sa_body_worst_cell_i": 37,
+        "eqair_sa_body_worst_cell_j": 23,
+        "eqair_sa_body_worst_field": "mx",
+        "eqair_sa_body_worst_rel_diff": 3.9467199573454295e-14
+      },
+      "passed": true,
+      "test": "mpi_eqair_sa_body_matches_rust",
+      "timed_out": false,
+      "world_size": 4
+    },
+    "eqair_sa_body_np5": {
+      "attempts": 1,
+      "measured": {
+        "eqair_sa_body_nu_tilde_moved": 0.0037671363378419917,
+        "eqair_sa_body_solid_cells": 256,
+        "eqair_sa_body_solid_frozen_residual": 0.0,
+        "eqair_sa_body_worst_cell_i": 37,
+        "eqair_sa_body_worst_cell_j": 23,
+        "eqair_sa_body_worst_field": "mx",
+        "eqair_sa_body_worst_rel_diff": 3.9467199573454295e-14
+      },
+      "passed": true,
+      "test": "mpi_eqair_sa_body_matches_rust",
       "timed_out": false,
       "world_size": 5
     },
@@ -1590,18 +1685,18 @@
     "sa_body_np1": {
       "attempts": 1,
       "measured": {
-        "sa_body_worst_cell_i": 16,
-        "sa_body_worst_cell_j": 11,
+        "sa_body_worst_cell_i": 15,
+        "sa_body_worst_cell_j": 12,
         "sa_body_worst_far_cell_i": 37,
         "sa_body_worst_far_cell_j": 16,
         "sa_body_worst_far_field_name": "nt",
-        "sa_body_worst_far_field_rel_diff": 0.07198858539424272,
+        "sa_body_worst_far_field_rel_diff": 0.07762474528939498,
         "sa_body_worst_field": "my",
         "sa_body_worst_off_body_cell_i": 16,
         "sa_body_worst_off_body_cell_j": 10,
         "sa_body_worst_off_body_field": "my",
-        "sa_body_worst_off_body_rel_diff": 38.55252525049607,
-        "sa_body_worst_rel_diff": 46.85500290983717
+        "sa_body_worst_off_body_rel_diff": 35.40197684424433,
+        "sa_body_worst_rel_diff": 51.15495802806002
       },
       "passed": true,
       "test": "mpi_np1_sa_body_matches_rust",
@@ -1611,18 +1706,18 @@
     "sa_body_np2": {
       "attempts": 1,
       "measured": {
-        "sa_body_worst_cell_i": 16,
-        "sa_body_worst_cell_j": 11,
+        "sa_body_worst_cell_i": 15,
+        "sa_body_worst_cell_j": 12,
         "sa_body_worst_far_cell_i": 37,
         "sa_body_worst_far_cell_j": 16,
         "sa_body_worst_far_field_name": "nt",
-        "sa_body_worst_far_field_rel_diff": 0.07198858539424272,
+        "sa_body_worst_far_field_rel_diff": 0.07762474528939498,
         "sa_body_worst_field": "my",
         "sa_body_worst_off_body_cell_i": 16,
         "sa_body_worst_off_body_cell_j": 10,
         "sa_body_worst_off_body_field": "my",
-        "sa_body_worst_off_body_rel_diff": 38.55252525049607,
-        "sa_body_worst_rel_diff": 46.85500290983717
+        "sa_body_worst_off_body_rel_diff": 35.40197684424433,
+        "sa_body_worst_rel_diff": 51.15495802806002
       },
       "passed": true,
       "test": "mpi_np1_sa_body_matches_rust",
@@ -1632,18 +1727,18 @@
     "sa_body_np3": {
       "attempts": 1,
       "measured": {
-        "sa_body_worst_cell_i": 16,
-        "sa_body_worst_cell_j": 11,
+        "sa_body_worst_cell_i": 15,
+        "sa_body_worst_cell_j": 12,
         "sa_body_worst_far_cell_i": 37,
         "sa_body_worst_far_cell_j": 16,
         "sa_body_worst_far_field_name": "nt",
-        "sa_body_worst_far_field_rel_diff": 0.07198858539424272,
+        "sa_body_worst_far_field_rel_diff": 0.07762474528939498,
         "sa_body_worst_field": "my",
         "sa_body_worst_off_body_cell_i": 16,
         "sa_body_worst_off_body_cell_j": 10,
         "sa_body_worst_off_body_field": "my",
-        "sa_body_worst_off_body_rel_diff": 38.55252525049607,
-        "sa_body_worst_rel_diff": 46.85500290983717
+        "sa_body_worst_off_body_rel_diff": 35.40197684424433,
+        "sa_body_worst_rel_diff": 51.15495802806002
       },
       "passed": true,
       "test": "mpi_np1_sa_body_matches_rust",
@@ -1653,18 +1748,18 @@
     "sa_body_np4": {
       "attempts": 1,
       "measured": {
-        "sa_body_worst_cell_i": 16,
-        "sa_body_worst_cell_j": 11,
+        "sa_body_worst_cell_i": 15,
+        "sa_body_worst_cell_j": 12,
         "sa_body_worst_far_cell_i": 37,
         "sa_body_worst_far_cell_j": 16,
         "sa_body_worst_far_field_name": "nt",
-        "sa_body_worst_far_field_rel_diff": 0.07198858539424272,
+        "sa_body_worst_far_field_rel_diff": 0.07762474528939498,
         "sa_body_worst_field": "my",
         "sa_body_worst_off_body_cell_i": 16,
         "sa_body_worst_off_body_cell_j": 10,
         "sa_body_worst_off_body_field": "my",
-        "sa_body_worst_off_body_rel_diff": 38.55252525049607,
-        "sa_body_worst_rel_diff": 46.85500290983717
+        "sa_body_worst_off_body_rel_diff": 35.40197684424433,
+        "sa_body_worst_rel_diff": 51.15495802806002
       },
       "passed": true,
       "test": "mpi_np1_sa_body_matches_rust",
@@ -1674,18 +1769,18 @@
     "sa_body_np5": {
       "attempts": 1,
       "measured": {
-        "sa_body_worst_cell_i": 16,
-        "sa_body_worst_cell_j": 11,
+        "sa_body_worst_cell_i": 15,
+        "sa_body_worst_cell_j": 12,
         "sa_body_worst_far_cell_i": 37,
         "sa_body_worst_far_cell_j": 16,
         "sa_body_worst_far_field_name": "nt",
-        "sa_body_worst_far_field_rel_diff": 0.07198858539424272,
+        "sa_body_worst_far_field_rel_diff": 0.07762474528939498,
         "sa_body_worst_field": "my",
         "sa_body_worst_off_body_cell_i": 16,
         "sa_body_worst_off_body_cell_j": 10,
         "sa_body_worst_off_body_field": "my",
-        "sa_body_worst_off_body_rel_diff": 38.55252525049607,
-        "sa_body_worst_rel_diff": 46.85500290983717
+        "sa_body_worst_off_body_rel_diff": 35.40197684424433,
+        "sa_body_worst_rel_diff": 51.15495802806002
       },
       "passed": true,
       "test": "mpi_np1_sa_body_matches_rust",

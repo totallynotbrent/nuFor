@@ -4819,6 +4819,188 @@ fn mpi_perfect_sa_body_matches_rust_inner() {
     nufor_core::ffi_mpi::mpi_shutdown();
 }
 
+/// the equilibrium-air coupled sa lane with a body mask: the eqair
+/// closure has to carry the body's wall treatment and the turbulence
+/// plane has to seal against it across the rank seams. this is the last
+/// closure/lane/boundary pairing the matrix was missing.
+#[test]
+#[ignore] // run under mpirun, one process per gate
+fn mpi_eqair_sa_body_matches_rust() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(mpi_eqair_sa_body_matches_rust_inner)
+        .expect("spawn mpi test thread")
+        .join()
+        .expect("mpi test thread panicked");
+}
+
+fn mpi_eqair_sa_body_matches_rust_inner() {
+    use nufor_core::ffi_mpi::march_rans2d_mpi;
+    use nufor_core::{advance2d_sa_model_rk2, SaParams, TurbState};
+
+    let (nx, ny) = (48usize, 32usize);
+    let n = nx * ny;
+    let g = grid2d(nx, ny, 0.0, 1.0, 0.0, 1.0).unwrap();
+    // a no-slip south wall alongside the body: the two wall treatments
+    // meet at the body's lower edge, and the sa transport's wall padding
+    // and the body's solid cells have to agree there.
+    let bc = Boundaries2d {
+        west: Bc2d::Transmissive,
+        east: Bc2d::Transmissive,
+        south: Bc2d::NoSlipWall,
+        north: Bc2d::Transmissive,
+    };
+    let model = ThermoModel::EqAir { r_gas: 287.0 };
+    let nsteps: usize = std::env::var("NF_MPI_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10);
+    let (mu0, pr, pr_t, tw) = (1.716e-5, 0.71, 0.9, 0.0);
+
+    // the same grid-aligned rectangle the other body gates use: the
+    // mask-only mpi contract can represent it exactly.
+    let (cx, cy, hx, hy) = (0.5f64, 0.5f64, 1.0 / 6.0, 0.25f64);
+    let dist = move |x: f64, y: f64| {
+        let qx = (x - cx).abs() - hx;
+        let qy = (y - cy).abs() - hy;
+        let outside = qx.max(0.0).hypot(qy.max(0.0));
+        outside + qx.max(qy).min(0.0)
+    };
+    let band = 1.5 * g.dx.min(g.dy);
+    let mask = nufor_core::body_cache(&g, &dist, band).mask.clone();
+    let nsolid = mask.iter().filter(|&&solid| solid).count();
+    assert!(
+        nsolid > 0 && nsolid < n,
+        "the fixture body must punch into the channel (nsolid = {nsolid})"
+    );
+
+    let mut st0 = uniform_eqair_state(&g, 0.004, 6960.0, 287.0);
+    apply_mask_solid(&mut st0, &mask);
+    let d = nufor_core::wall_distance2d(&g, &bc, 1.0);
+    let nu = mu0 / st0.rho[0];
+    let turb0 = TurbState {
+        nu_tilde: vec![3.0 * nu; n],
+        d,
+        params: SaParams {
+            mu: mu0,
+            pr,
+            nu_tilde_inf: 3.0 * nu,
+            pr_t,
+        },
+    };
+
+    // ---- serial rust oracle ----
+    let mut st_ref = st0.clone();
+    let mut turb_ref = turb0.clone();
+    for _ in 0..nsteps {
+        advance2d_sa_model_rk2(
+            &mut st_ref,
+            &mut turb_ref,
+            &g,
+            model,
+            0.4,
+            true,
+            &bc,
+            mu0,
+            273.15,
+            110.4,
+            tw,
+            1,
+            Some(&dist),
+        )
+        .unwrap();
+    }
+
+    // ---- fortran mpi lane ----
+    let (r, nt_out) = march_rans2d_mpi(
+        &st0, &turb0, &g, model, &bc, 0.4, nsteps, &mask, mu0, pr, pr_t, tw,
+    )
+    .unwrap();
+    let st_mpi = match r.state {
+        Some(s) => s,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+    let nt_mpi = match nt_out {
+        Some(v) => v,
+        None => {
+            mpi_report::fence();
+            nufor_core::ffi_mpi::mpi_shutdown();
+            return;
+        }
+    };
+
+    // the solid cells have to come back exactly as they went in.
+    let mut worst_frozen = 0.0f64;
+    for (k, &solid) in mask.iter().enumerate() {
+        if solid {
+            worst_frozen = worst_frozen
+                .max((st_mpi.rho[k] - st0.rho[k]).abs())
+                .max((st_mpi.mx[k] - st0.mx[k]).abs())
+                .max((st_mpi.my[k] - st0.my[k]).abs())
+                .max((st_mpi.e[k] - st0.e[k]).abs());
+        }
+    }
+
+    let scale = |v: &[f64]| v.iter().map(|x| x.abs()).fold(0.0f64, f64::max).max(1e-30);
+    let (s_rho, s_mx, s_my, s_e, s_nt) = (
+        scale(&st_ref.rho),
+        scale(&st_ref.mx),
+        scale(&st_ref.my),
+        scale(&st_ref.e),
+        scale(&turb_ref.nu_tilde),
+    );
+    let mut worst: f64 = 0.0;
+    let mut worst_field = "";
+    let mut worst_k = 0usize;
+    for (k, &nt_k) in nt_mpi.iter().enumerate().take(n) {
+        for (name, d) in [
+            ("rho", (st_mpi.rho[k] - st_ref.rho[k]).abs() / s_rho),
+            ("mx", (st_mpi.mx[k] - st_ref.mx[k]).abs() / s_mx),
+            ("my", (st_mpi.my[k] - st_ref.my[k]).abs() / s_my),
+            ("e", (st_mpi.e[k] - st_ref.e[k]).abs() / s_e),
+            ("nt", (nt_k - turb_ref.nu_tilde[k]).abs() / s_nt),
+        ] {
+            if d > worst {
+                worst = d;
+                worst_field = name;
+                worst_k = k;
+            }
+        }
+    }
+    // liveness: the turbulence plane has to have moved off its seed, or
+    // the gate would pass with the transport switched off.
+    let nt_seed = turb0.nu_tilde[0];
+    let nt_moved = (nt_mpi[0] - nt_seed).abs() / nt_seed.abs().max(1e-30);
+    mpi_report::number("eqair_sa_body_worst_rel_diff", worst);
+    mpi_report::text("eqair_sa_body_worst_field", worst_field);
+    mpi_report::integer("eqair_sa_body_worst_cell_i", (worst_k % g.nx) as i64);
+    mpi_report::integer("eqair_sa_body_worst_cell_j", (worst_k / g.nx) as i64);
+    mpi_report::number("eqair_sa_body_solid_frozen_residual", worst_frozen);
+    mpi_report::integer("eqair_sa_body_solid_cells", nsolid as i64);
+    mpi_report::number("eqair_sa_body_nu_tilde_moved", nt_moved);
+    mpi_report::flush();
+    mpi_report::fence();
+    assert_eq!(
+        worst_frozen, 0.0,
+        "a solid cell moved under the eqair sa march ({worst_frozen:e})"
+    );
+    assert!(
+        nt_moved > 1.0e-12,
+        "the eqair sa transport did not change nu_tilde ({nt_moved:e}): the gate would be vacuous"
+    );
+    // the body-wall stencil crosses languages, so the gate keeps the
+    // project body tolerance rather than the inviscid roundoff bound.
+    assert!(
+        worst <= 1.0e-7,
+        "the fortran eqair sa body lane diverged from the serial rust oracle: rel={worst:.3e}"
+    );
+    nufor_core::ffi_mpi::mpi_shutdown();
+}
+
 /// the equilibrium-air coupled sa reservoir gate: the eqair lane
 /// reconstructs internal energy per mass, so the reservoir ghost expands
 /// against that closure rather than a pressure. the sa transport has to

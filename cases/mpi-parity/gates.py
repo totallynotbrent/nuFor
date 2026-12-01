@@ -105,6 +105,10 @@ EQAIR_RESERVOIR_LANE = "eqair_reservoir"
 # plane has to cross the seam with the state.
 EQAIR_SA_RESERVOIR_LANE = "eqair_sa_reservoir"
 
+# the equilibrium-air coupled sa lane with a body mask: the turbulence
+# plane has to seal against the body's wall treatment across the seams.
+EQAIR_SA_BODY_LANE = "eqair_sa_body"
+
 # the equilibrium-air viscous lane with a reservoir inflow: the ghost
 # expands against the edge cell's own internal energy on every stage, so
 # the reservoir state has to cross the rank seam while the diffusion is
@@ -275,6 +279,7 @@ def main():
         PERFECT_SA_BODY_LANE: "mpi_perfect_sa_body_matches_rust",
         EQAIR_RESERVOIR_LANE: "mpi_eqair_reservoir_matches_rust",
         EQAIR_SA_RESERVOIR_LANE: "mpi_eqair_sa_reservoir_matches_rust",
+        EQAIR_SA_BODY_LANE: "mpi_eqair_sa_body_matches_rust",
         EQAIR_VISCOUS_RESERVOIR_LANE: "mpi_eqair_viscous_reservoir_matches_rust",
         TWOT_RESERVOIR_LANE: "mpi_2t_reservoir_matches_rust",
         PG2T_RESERVOIR_LANE: "mpi_pg2t_reservoir_matches_rust",
@@ -598,6 +603,25 @@ def main():
                 )
             )
             > 1.0e-6,
+        )
+        eqair_sa_body = results[f"{EQAIR_SA_BODY_LANE}_np{np_value}"]
+        check(
+            f"eqair_sa_body_matches_the_serial_oracle_at_np{np_value}",
+            eqair_sa_body["passed"]
+            and float(eqair_sa_body["measured"].get("eqair_sa_body_worst_rel_diff", 1.0))
+            <= 1.0e-7,
+        )
+        check(
+            f"eqair_sa_body_solids_stay_frozen_at_np{np_value}",
+            float(
+                eqair_sa_body["measured"].get("eqair_sa_body_solid_frozen_residual", 1.0)
+            )
+            == 0.0,
+        )
+        check(
+            f"eqair_sa_body_actually_transports_at_np{np_value}",
+            float(eqair_sa_body["measured"].get("eqair_sa_body_nu_tilde_moved", 0.0))
+            > 1.0e-12,
         )
         twot_res = results[f"{TWOT_RESERVOIR_LANE}_np{np_value}"]
         check(

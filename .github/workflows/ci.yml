@@ -251,6 +251,12 @@ jobs:
           for np in 1 2 3 4; do
             check "$np" mpi_eqair_sa_reservoir_matches_rust
           done
+          # the equilibrium-air coupled sa lane with a body mask: the
+          # turbulence plane has to seal against the body's wall treatment
+          # across the rank seams.
+          for np in 1 2 3 4; do
+            check "$np" mpi_eqair_sa_body_matches_rust
+          done
           # the equilibrium-air viscous lane with a reservoir inflow: the
           # ghost is re-derived from the edge cell on every stage, so the
           # seam has to carry that state while the diffusion is active.

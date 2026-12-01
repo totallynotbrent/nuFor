@@ -85,6 +85,7 @@ if [ -n "$mpi_bin" ]; then
                 mpi_np1_sa_body_matches_rust \
                 mpi_eqair_reservoir_matches_rust \
                 mpi_eqair_sa_reservoir_matches_rust \
+                mpi_eqair_sa_body_matches_rust \
                 mpi_eqair_viscous_reservoir_matches_rust \
                 mpi_perfect_matches_rust_sod2d \
                 mpi_perfect_reservoir_matches_rust mpi_perfect_body_matches_rust \
@@ -115,7 +116,7 @@ if [ -n "$mpi_bin" ]; then
     grep -E "worst rel diff|panicked" /tmp/reg_mpi | head -3
     fails=$((fails+1))
   fi
-  echo "  mpi gates: 16 lanes at np=1,2,4 plus the capsule gate"
+  echo "  mpi gates: 17 lanes at np=1,2,4 plus the capsule gate"
 fi
 
 echo "== case gates =="
