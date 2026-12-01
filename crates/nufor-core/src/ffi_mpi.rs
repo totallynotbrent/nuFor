@@ -98,6 +98,7 @@ extern "C" {
         pr_t: f64,
         tw: f64,
         r_gas: f64,
+        nt_inf: f64,
         rho2: *mut f64,
         mx2: *mut f64,
         my2: *mut f64,
@@ -252,6 +253,42 @@ extern "C" {
         mx2: *mut f64,
         my2: *mut f64,
         e2: *mut f64,
+        dt_out: *mut f64,
+        ierr: *mut i32,
+    );
+    fn nfor_mpi_step_pg_sa(
+        rho: *const f64,
+        mx: *const f64,
+        my: *const f64,
+        e: *const f64,
+        nt: *const f64,
+        d_slab: *const f64,
+        nloc: i32,
+        nx_l: i32,
+        ny: i32,
+        dx: f64,
+        dy: f64,
+        gamma: f64,
+        cfl: f64,
+        dt_cap: f64,
+        bc_w: i32,
+        bc_e: i32,
+        bc_s: i32,
+        bc_n: i32,
+        bc_vals: *const f64,
+        solid: *const i32,
+        mu0: f64,
+        t0_ref: f64,
+        s_param: f64,
+        pr: f64,
+        pr_t: f64,
+        wall_temperature: f64,
+        nt_inf: f64,
+        rho2: *mut f64,
+        mx2: *mut f64,
+        my2: *mut f64,
+        e2: *mut f64,
+        nt2: *mut f64,
         dt_out: *mut f64,
         ierr: *mut i32,
     );
@@ -1092,17 +1129,11 @@ pub fn march_rans2d_mpi(
     let mut nt2 = vec![0.0f64; nt_l.len()];
 
     while steps < max_steps {
-        // the sa diffusivity cap from the full (slab) field, matching the
-        // serial lane's global cap: rho_min floored at 1e-6, nt_max
-        // floored at nu_tilde_inf, nu_sa = mu/rho_min + nt_max.
-        let rho_min = rho_l
-            .iter()
-            .cloned()
-            .fold(f64::INFINITY, f64::min)
-            .max(1e-6);
-        let nt_max = nt_l.iter().cloned().fold(sa.nu_tilde_inf, f64::max);
-        let nu_sa = mu0 / rho_min + nt_max;
-        let dt_sa = 0.25 * g.dx.min(g.dy).powi(2) * crate::sa::SIGMA / nu_sa;
+        // the sa diffusivity cap is global, and the fortran step reduces
+        // it over the ranks itself. passing a local cap here would only
+        // be safe while the local value stays looser than the global
+        // one, so the cap is left non-binding here and the fortran side
+        // owns it.
         let mut dt: f64 = 0.0;
         unsafe {
             nfor_mpi_step_sa(
@@ -1119,7 +1150,7 @@ pub fn march_rans2d_mpi(
                 g.dy,
                 1.4,
                 cfl,
-                dt_sa,
+                f64::INFINITY,
                 bw,
                 be,
                 bs,
@@ -1133,6 +1164,7 @@ pub fn march_rans2d_mpi(
                 pr_t,
                 wall_temperature,
                 model_r_gas,
+                sa.nu_tilde_inf,
                 rho2.as_mut_ptr(),
                 mx2.as_mut_ptr(),
                 my2.as_mut_ptr(),
@@ -1957,6 +1989,207 @@ pub fn march_perfect_viscous2d_mpi(
         wall,
         dt_last,
     })
+}
+
+/// the perfect-gas coupled sa mpi march: one coupled heun step per call
+/// through the fortran core. nu_tilde and the wall distance travel with
+/// the state, and the gathered nu_tilde returns alongside the state on
+/// rank 0.
+#[allow(clippy::too_many_arguments)]
+pub fn march_perfect_rans2d_mpi(
+    state0: &ConservedState2d,
+    turb0: &crate::turb2d::TurbState,
+    g: &Grid2d,
+    model: ThermoModel,
+    bc: &Boundaries2d,
+    cfl: f64,
+    max_steps: usize,
+    solid: &[bool],
+    mu0: f64,
+    pr: f64,
+    pr_t: f64,
+    wall_temperature: f64,
+) -> Result<(MpiMarchResult, Option<Vec<f64>>), Error> {
+    let gamma = match model {
+        ThermoModel::Perfect { gamma } => gamma,
+        _ => return Err(Error::InvalidArgs),
+    };
+    let n = g.nx * g.ny;
+    if solid.len() != n || state0.rho.len() != n || turb0.nu_tilde.len() != n || turb0.d.len() != n
+    {
+        return Err(Error::InvalidArgs);
+    }
+    MpiSession::new()?;
+    let (rank, i0, nx_local_i) = MpiSession::case_init(g.nx, g.ny)?;
+    let nx_local = nx_local_i as usize;
+    let nl = nx_local * g.ny;
+
+    let mut rho_l = vec![0.0f64; nl];
+    let mut mx_l = vec![0.0f64; nl];
+    let mut my_l = vec![0.0f64; nl];
+    let mut e_l = vec![0.0f64; nl];
+    let mut nt_l = vec![0.0f64; nl];
+    let mut d_l = vec![0.0f64; nl];
+    for j in 0..g.ny {
+        for i in 0..nx_local {
+            let k_src = j * g.nx + i0 as usize + i;
+            let k_dst = j * nx_local + i;
+            rho_l[k_dst] = state0.rho[k_src];
+            mx_l[k_dst] = state0.mx[k_src];
+            my_l[k_dst] = state0.my[k_src];
+            e_l[k_dst] = state0.e[k_src];
+            nt_l[k_dst] = turb0.nu_tilde[k_src];
+            d_l[k_dst] = turb0.d[k_src];
+        }
+    }
+    let solid_i32: Vec<i32> = {
+        let mut s = vec![0i32; nl];
+        for j in 0..g.ny {
+            for i in 0..nx_local {
+                s[j * nx_local + i] = solid[j * g.nx + i0 as usize + i] as i32;
+            }
+        }
+        s
+    };
+    let (codes, vals) = perfect_boundary_codes(bc);
+    let [bw, be, bs, bn] = codes;
+    let bc_vals = [vals[0], vals[1], vals[2], vals[3]].concat();
+
+    let sa = turb0.params;
+    let mut t: f64 = 0.0;
+    let mut steps: usize = 0;
+    let mut dt_last: f64 = 0.0;
+    let wall_start = std::time::Instant::now();
+    let mut ierr: i32 = 0;
+    let mut rho2 = vec![0.0f64; nl];
+    let mut mx2 = vec![0.0f64; nl];
+    let mut my2 = vec![0.0f64; nl];
+    let mut e2 = vec![0.0f64; nl];
+    let mut nt2 = vec![0.0f64; nl];
+
+    while steps < max_steps {
+        // the sa diffusivity cap is global, and the fortran step reduces
+        // it over the ranks itself. passing a local cap here would only
+        // be safe while the local value stays looser than the global
+        // one, so the cap is left non-binding here and the fortran side
+        // owns it.
+        let mut dt: f64 = 0.0;
+        unsafe {
+            nfor_mpi_step_pg_sa(
+                rho_l.as_ptr(),
+                mx_l.as_ptr(),
+                my_l.as_ptr(),
+                e_l.as_ptr(),
+                nt_l.as_ptr(),
+                d_l.as_ptr(),
+                nl as i32,
+                nx_local as i32,
+                g.ny as i32,
+                g.dx,
+                g.dy,
+                gamma,
+                cfl,
+                f64::INFINITY,
+                bw,
+                be,
+                bs,
+                bn,
+                bc_vals.as_ptr(),
+                solid_i32.as_ptr(),
+                mu0,
+                273.15,
+                110.4,
+                pr,
+                pr_t,
+                wall_temperature,
+                sa.nu_tilde_inf,
+                rho2.as_mut_ptr(),
+                mx2.as_mut_ptr(),
+                my2.as_mut_ptr(),
+                e2.as_mut_ptr(),
+                nt2.as_mut_ptr(),
+                &mut dt,
+                &mut ierr,
+            );
+        }
+        if ierr != 0 {
+            return Err(Error::InvalidArgs);
+        }
+        std::mem::swap(&mut rho_l, &mut rho2);
+        std::mem::swap(&mut mx_l, &mut mx2);
+        std::mem::swap(&mut my_l, &mut my2);
+        std::mem::swap(&mut e_l, &mut e2);
+        std::mem::swap(&mut nt_l, &mut nt2);
+        t += dt;
+        dt_last = dt;
+        steps += 1;
+    }
+    let wall = wall_start.elapsed().as_secs_f64();
+
+    // gather state + nu_tilde
+    let mut gathered = vec![0.0f64; 4 * n];
+    let mut gathered_nt = vec![0.0f64; n];
+    unsafe {
+        nfor_mpi_gather(
+            rho_l.as_ptr(),
+            mx_l.as_ptr(),
+            my_l.as_ptr(),
+            e_l.as_ptr(),
+            nl as i32,
+            g.nx as i32,
+            g.ny as i32,
+            gathered.as_mut_ptr(),
+            &mut ierr,
+        );
+    }
+    if ierr != 0 {
+        return Err(Error::InvalidArgs);
+    }
+    unsafe {
+        nfor_mpi_gather_nt(
+            nt_l.as_ptr(),
+            nt_l.len() as i32,
+            g.nx as i32,
+            g.ny as i32,
+            gathered_nt.as_mut_ptr(),
+            &mut ierr,
+        );
+    }
+    if ierr != 0 {
+        return Err(Error::InvalidArgs);
+    }
+    // rank 0 assembled the global plane; every rank marches on the same
+    // turbulence field, so the plane travels to all of them. without this
+    // the non-root ranks re-carve the next chunk from the seed value.
+    mpi_bcast_field(&mut gathered_nt)?;
+    let nt_out = Some(gathered_nt);
+    let state = if rank == 0 {
+        let mut st = ConservedState2d {
+            rho: vec![0.0; n],
+            mx: vec![0.0; n],
+            my: vec![0.0; n],
+            e: vec![0.0; n],
+        };
+        for k in 0..n {
+            st.rho[k] = gathered[k * 4];
+            st.mx[k] = gathered[k * 4 + 1];
+            st.my[k] = gathered[k * 4 + 2];
+            st.e[k] = gathered[k * 4 + 3];
+        }
+        Some(st)
+    } else {
+        None
+    };
+    Ok((
+        MpiMarchResult {
+            state,
+            steps,
+            time: t,
+            wall,
+            dt_last,
+        },
+        nt_out,
+    ))
 }
 
 /// the boundary codes and imposed states for the park5 march, in the

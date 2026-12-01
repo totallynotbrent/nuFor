@@ -14,6 +14,8 @@ module nuforbridge
   use nuforhalos, only: g_decomp, g_rank, halo_exchange_cons, halo_exchange_nt, halo_exchange_plane, halo_exchange_mask
   use nuforsolver2d
   use nufoeqair, only: set_cea_table, set_tgas1, set_tgas1_meta
+  use nufoeqair, only: cea_pt_at => cea_pt_at
+  use nuforfluxes, only: eqair_res_ghost
   use nufoorturb, only: SIGMA_SA, sa_mu_slab, eddy_mu_t_slab, sa_transport_slab
   use nuforvisc, only: lam_mu_slab, viscous_add_slab2
   use nufor2t, only: park2t_substep_slab
@@ -99,7 +101,8 @@ contains
   ! stage 1 the domain-edge ghosts still hold the entry state. rust
   ! re-derives every ghost from the current edge each sweep; the
   ! per-sweep bc_ghost pass re-applies the bc and inflow preinverts
-  ! ein, so a plain copy is safe for every bc.
+  ! ein, so a plain copy is safe for every bc except the reservoir,
+  ! whose ghost rust rebuilds from the reservoir on every sweep.
   subroutine reseed_edge_ghosts(f, nx_l, ny_)
     integer, intent(in) :: nx_l, ny_
     real(RP), intent(inout) :: f(nx_l+4, ny_)
@@ -114,6 +117,54 @@ contains
       do j = 1, ny_
         f(nx_l+3,j) = f(nx_l+2,j)
         f(nx_l+4,j) = f(nx_l+2,j)
+      end do
+    end if
+  end subroutine
+
+  ! re-seed the ghost columns of the eqair reservoir boundary from the
+  ! reservoir instead of copying the edge cell. the eqair reservoir ghost
+  ! keeps the edge cell's own density and internal energy and takes only
+  ! the expansion speed from the reservoir, and it is rebuilt on every
+  ! stage so it tracks the march. copying the edge cell instead made the
+  ! viscous add read a ghost the serial rust lane never sees: the
+  ! south-west corner cell then carried 1.967e-6 of y-momentum difference
+  ! on a 4.719e-6 scale after one step.
+  subroutine reseed_eqair_res_ghosts(rho, mx, myy, e, nx_l, ny_, &
+                                     bc_w, bc_e, bc_vals)
+    integer, intent(in) :: nx_l, ny_, bc_w, bc_e
+    real(RP), intent(inout) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
+                               myy(nx_l+4, ny_), e(nx_l+4, ny_)
+    real(RP), intent(in) :: bc_vals(5, 4)
+    real(RP) :: p_edge, ein_edge, res_rho, res_u, res_c
+    integer :: j
+    if (g_decomp%west_domain_edge .and. bc_w == 5) then
+      do j = 1, ny_
+        ein_edge = e(3,j) / max(rho(3,j), 1.0e-12_RP) &
+                 - 0.5_RP * (mx(3,j) / max(rho(3,j), 1.0e-12_RP))**2 &
+                 - 0.5_RP * (myy(3,j) / max(rho(3,j), 1.0e-12_RP))**2
+        p_edge = 0.0_RP
+        call cea_pt_at(rho(3,j), ein_edge, p_edge)
+        call eqair_res_ghost(rho(3,j), ein_edge, p_edge, bc_vals(:,1), &
+                             res_rho, res_u, res_c)
+        rho(1,j) = res_rho; rho(2,j) = res_rho
+        mx(1,j) = res_rho * res_u; mx(2,j) = res_rho * res_u
+        myy(1,j) = 0.0_RP; myy(2,j) = 0.0_RP
+        e(1,j) = res_rho * res_c; e(2,j) = res_rho * res_c
+      end do
+    end if
+    if (g_decomp%east_domain_edge .and. bc_e == 5) then
+      do j = 1, ny_
+        ein_edge = e(nx_l+2,j) / max(rho(nx_l+2,j), 1.0e-12_RP) &
+                 - 0.5_RP * (mx(nx_l+2,j) / max(rho(nx_l+2,j), 1.0e-12_RP))**2 &
+                 - 0.5_RP * (myy(nx_l+2,j) / max(rho(nx_l+2,j), 1.0e-12_RP))**2
+        p_edge = 0.0_RP
+        call cea_pt_at(rho(nx_l+2,j), ein_edge, p_edge)
+        call eqair_res_ghost(rho(nx_l+2,j), ein_edge, p_edge, bc_vals(:,2), &
+                             res_rho, res_u, res_c)
+        rho(nx_l+3,j) = res_rho; rho(nx_l+4,j) = res_rho
+        mx(nx_l+3,j) = res_rho * res_u; mx(nx_l+4,j) = res_rho * res_u
+        myy(nx_l+3,j) = 0.0_RP; myy(nx_l+4,j) = 0.0_RP
+        e(nx_l+3,j) = res_rho * res_c; e(nx_l+4,j) = res_rho * res_c
       end do
     end if
   end subroutine
@@ -422,6 +473,10 @@ contains
                           bc_w, bc_e, bc_s, bc_n, bc_vals, sl, &
                           r2, m2, my2_, e2_, dt2, 1)
     call halo_exchange_cons(r2, m2, my2_, e2_, nx_l, ny_)
+    call reseed_edge_ghosts(r2, nx_l, ny_)
+    call reseed_edge_ghosts(m2, nx_l, ny_)
+    call reseed_edge_ghosts(my2_, nx_l, ny_)
+    call reseed_edge_ghosts(e2_, nx_l, ny_)
     call viscous_add_slab2(r2, m2, my2_, e2_, nx_l, ny_, dx, dy, dt2, &
                            mu_c, mu_c, .false., mu0, t0_ref, s_par, &
                            pr, pr, tw, gamma, r_gas, 0, bc_s, bc_n, &
@@ -456,7 +511,7 @@ contains
   subroutine nfor_mpi_step_sa(rho, mx, my, e, nt, d_slab, nloc, nx_l, ny_, &
                               dx, dy, gamma, cfl, dt_cap, &
                               bc_w, bc_e, bc_s, bc_n, bc_vals, solid, &
-                              mu0, t0_ref, s_par, pr, pr_t, tw, r_gas, &
+                              mu0, t0_ref, s_par, pr, pr_t, tw, r_gas, nt_inf, &
                               rho2, mx2, my2, e2, nt2, dt_out, ierr) &
       bind(c, name="nfor_mpi_step_sa")
     integer(c_int), value, intent(in) :: nloc, nx_l, ny_
@@ -466,7 +521,7 @@ contains
     integer(c_int), value, intent(in) :: bc_w, bc_e, bc_s, bc_n
     real(c_double), intent(in) :: bc_vals(5, 4)
     integer(c_int), intent(in) :: solid(nloc)
-    real(c_double), value, intent(in) :: mu0, t0_ref, s_par, pr, pr_t, tw, r_gas
+    real(c_double), value, intent(in) :: mu0, t0_ref, s_par, pr, pr_t, tw, r_gas, nt_inf
     real(c_double), intent(out) :: rho2(nloc), mx2(nloc), my2(nloc), e2(nloc), nt2(nloc)
     real(c_double), intent(out) :: dt_out
     integer(c_int), intent(out) :: ierr
@@ -528,6 +583,7 @@ contains
     nt_max_l = maxval(ntin(3:nx_l+2, 1:ny_))
     call global_min(rho_min_l, rho_min_g, g_decomp)
     call global_max(nt_max_l, nt_max_g, g_decomp)
+    nt_max_g = max(nt_max_g, nt_inf)
     dt_sa = 0.25_RP * min(dx, dy)**2 * SIGMA_SA / (mu0 / rho_min_g + nt_max_g)
     dt_cap_sa = min(dt_cap, dt_sa)
 

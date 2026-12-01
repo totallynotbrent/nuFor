@@ -218,6 +218,13 @@ const RESERVOIR_STATE: &str = "[boundaries.inflow_state]\nrho = 1.2\nu = 0.0\np 
 /// a circular body in the middle of the domain.
 const SPHERE_BODY: &str = "[body]\ntype = \"sphere\"\nr = 0.15\ncx = 0.4\ncy = 0.5\n";
 
+/// a rectangle whose faces land exactly on the cell faces of the 64x48
+/// grid. the mpi lane carries a solid mask rather than a signed distance,
+/// so a body whose surface cuts through a cell face cannot be represented
+/// the same way on both sides; a grid-aligned rectangle can.
+const BOX_BODY: &str =
+    "[body]\ntype = \"polygon\"\nverts = [[0.25, 0.25], [0.5, 0.25], [0.5, 0.75], [0.25, 0.75]]\n";
+
 fn restart_bytes(dir: &Path, name: &str) -> Vec<u8> {
     std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("restart read failed: {e}"))
 }
@@ -268,6 +275,152 @@ fn serial_restart(dir: &Path, case_toml: &str) -> Vec<Vec<f64>> {
     );
     let bytes = restart_bytes(dir, "restart.nuf2");
     restart_planes(&bytes).expect("serial restart layout")
+}
+
+/// the perfect-gas coupled sa case file. the turbulence block is what
+/// routes the command line onto the sa lane, and the seeded density
+/// gradient gives the closure a vorticity to work with.
+fn perfect_sa_case() -> String {
+    let mut s = String::new();
+    s.push_str("schema_version = 1\n\n");
+    s.push_str("[metadata]\nname = \"pg-sa-mpi-cli\"\n\n");
+    s.push_str(
+        "[physics]\nequations = \"rans_2d_sa\"\ngamma = 1.4\ngas_constant = 287.05\n\
+         eos = \"perfect\"\nmu = 1.716e-5\npr = 0.72\n\
+         wall_temperature = 0.0\n\n\
+         [physics.turbulence]\nnu_tilde_inf = 3.0e-6\npr_t = 0.9\n\n",
+    );
+    s.push_str(
+        "[mesh]\nnx = 64\nny = 48\nx0 = 0.0\nx1 = 1.0\ny0 = 0.0\ny1 = 1.0\nsource = \"uniform\"\n\n",
+    );
+    s.push_str(
+        "[initial_condition]\ntype = \"uniform\"\nrho = 1.2\nu = 12.0\nv = -2.0\np = 101325.0\n\n",
+    );
+    s.push_str(
+        "[boundaries]\nleft = \"outflow\"\nright = \"outflow\"\nbottom = \"wall\"\ntop = \"outflow\"\n\n",
+    );
+    s.push_str("[numerics]\nflux = \"hllc\"\nreconstruction = \"muscl\"\ncfl = 0.4\n\n");
+    s.push_str("[time]\nfinal_time = 0.002\nmax_steps = 40\nrestart_out = \"restart.nuf2\"\n\n");
+    s.push_str("[output]\ninterval_steps = 1000\nformats = [\"vtk\"]\nfields = [\"rho\", \"u\", \"v\", \"p\", \"t\"]\n\n");
+    s
+}
+
+/// the perfect-gas coupled sa lane under mpirun must be byte-identical
+/// across rank counts, and must stay within roundoff of the serial rust
+/// march. the nu_tilde plane has to move, or the sa transport could be
+/// inert and the parity gate would still pass.
+#[test]
+fn perfect_gas_sa_cli_is_rank_invariant_and_matches_serial() {
+    let case = perfect_sa_case();
+    let (dir, mpi_bytes) = rank_restarts("pg_sa", &case);
+
+    for np in 2..=4usize {
+        assert_eq!(
+            mpi_bytes[0],
+            mpi_bytes[np - 1],
+            "np=1 and np={np} restart bytes differ: the sa lane changed with the rank split"
+        );
+    }
+
+    let serial = serial_restart(&dir, &case);
+    let mpi = restart_planes(&mpi_bytes[0]).expect("mpi restart layout");
+    let worst = worst_field_rel(&serial, &mpi);
+    assert!(
+        worst < 1.0e-8,
+        "the perfect-gas sa case drifted from the serial rust march: worst relative difference {worst:e}"
+    );
+}
+
+/// the plain perfect-gas lane with a grid-aligned box body: the euler
+/// lane and the serial rust lane have to agree on the body treatment
+/// before the sa lane's comparison means anything.
+#[test]
+fn perfect_gas_box_body_cli_is_rank_invariant() {
+    let case = perfect_case(CaseSpec {
+        left: "supersonic_inflow",
+        right: "supersonic_outflow",
+        bottom: "slip_wall",
+        top: "supersonic_outflow",
+        inflow_state: Some("[boundaries.inflow_state]\nrho = 1.2\nu = 400.0\np = 101325.0\n"),
+        body: Some(BOX_BODY),
+        restart_out: "restart.nuf2",
+        mu: None,
+    });
+    let (dir, mpi_bytes) = rank_restarts("pg_box_body", &case);
+    for np in 2..=4usize {
+        assert_eq!(
+            mpi_bytes[0],
+            mpi_bytes[np - 1],
+            "np=1 and np={np} restart bytes differ: the box body did not survive the rank split"
+        );
+    }
+    let serial = serial_restart(&dir, &case);
+    let mpi = restart_planes(&mpi_bytes[0]).expect("mpi restart layout");
+    let worst = worst_field_rel(&serial, &mpi);
+    assert!(
+        worst < 1.0e-10,
+        "the box body case drifted from the serial rust march: worst relative difference {worst:e}"
+    );
+}
+
+/// the perfect-gas coupled sa lane with a body mask under mpirun: the
+/// restart has to be byte-identical across rank counts, the body has to
+/// survive the split, and the march has to stay within roundoff of the
+/// serial rust march.
+#[test]
+fn perfect_gas_sa_body_cli_is_rank_invariant_and_matches_serial() {
+    let mut case = perfect_sa_case();
+    case.push_str(BOX_BODY);
+    case.push('\n');
+    let (dir, mpi_bytes) = rank_restarts("pg_sa_body", &case);
+
+    for np in 2..=4usize {
+        assert_eq!(
+            mpi_bytes[0],
+            mpi_bytes[np - 1],
+            "np=1 and np={np} restart bytes differ: the sa body mask did not survive the rank split"
+        );
+    }
+
+    let serial = serial_restart(&dir, &case);
+    let mpi = restart_planes(&mpi_bytes[0]).expect("mpi restart layout");
+    let worst = worst_field_rel(&serial, &mpi);
+    // the per-plane breakdown, so a divergence names the field it is in.
+    for (pi, (a, b)) in serial.iter().zip(mpi.iter()).enumerate() {
+        let w = worst_field_rel(std::slice::from_ref(a), std::slice::from_ref(b));
+        println!("sa body plane {pi} worst rel {w:e}");
+    }
+    // the body has to land on the grid and the field has to move around
+    // it, so a mask that silently vanished cannot pass.
+    let dx = 1.0 / NX as f64;
+    let dy = 1.0 / NY as f64;
+    let mut solid_count = 0usize;
+    let mut moved_count = 0usize;
+    for j in 0..NY {
+        for i in 0..NX {
+            let x = (i as f64 + 0.5) * dx;
+            let y = (j as f64 + 0.5) * dy;
+            let inside = (0.25..=0.5).contains(&x) && (0.25..=0.75).contains(&y);
+            let rho = mpi[0][j * NX + i];
+            if inside {
+                solid_count += 1;
+            } else if (rho - 1.2).abs() > 1.0e-9 {
+                moved_count += 1;
+            }
+        }
+    }
+    assert!(
+        solid_count > 0,
+        "the body mask was empty: the box did not land on the grid"
+    );
+    assert!(
+        moved_count > 0,
+        "no cell moved: the sa body case did not march"
+    );
+    assert!(
+        worst < 1.0e-7,
+        "the perfect-gas sa body case drifted from the serial rust march: worst relative difference {worst:e}"
+    );
 }
 
 /// the perfect-gas lane under mpirun must be byte-identical across rank

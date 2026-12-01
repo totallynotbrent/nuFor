@@ -12,8 +12,8 @@ use nufor_config::{
 };
 use nufor_core::ffi_mpi::{
     march_comb_2d_mpi, march_euler2d_mpi, march_park5_2d_mpi_body, march_perfect2d_mpi,
-    march_perfect_viscous2d_mpi, march_rans2d_mpi, march_viscous2d_mpi, mpi_bcast_state,
-    mpi_launched, mpi_rank, mpi_shutdown,
+    march_perfect_rans2d_mpi, march_perfect_viscous2d_mpi, march_rans2d_mpi, march_viscous2d_mpi,
+    mpi_bcast_state, mpi_launched, mpi_rank, mpi_shutdown,
 };
 use nufor_core::{
     advance2d_axi_lts, advance2d_axi_rk2, advance2d_model_rk2, advance2d_model_visc_lts,
@@ -2804,7 +2804,7 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
     // fortran port lands.
     let mpi_euler_lane = matches!(model, ThermoModel::EqAir { .. })
         || (matches!(model, ThermoModel::Perfect { .. })
-            && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam));
+            && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam || rans_sa));
     if mpi_launched()
         && mpi_euler_lane
         && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam || rans_sa)
@@ -2834,20 +2834,38 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
         while t < t_end && steps < max_steps {
             let pr_t = turb.as_ref().map_or(0.9, |tb| tb.params.pr_t);
             let r = match (&mu0, &turb) {
-                (Some(m), Some(tb)) => march_rans2d_mpi(
-                    &st,
-                    tb,
-                    &g,
-                    model,
-                    &bc,
-                    cfl,
-                    1,
-                    &solid_mask,
-                    *m,
-                    pr,
-                    pr_t,
-                    tw,
-                ),
+                (Some(m), Some(tb)) => match model {
+                    // the perfect-gas lane has its own coupled sa kernel;
+                    // the eqair lane uses the eqair one.
+                    ThermoModel::Perfect { .. } => march_perfect_rans2d_mpi(
+                        &st,
+                        tb,
+                        &g,
+                        model,
+                        &bc,
+                        cfl,
+                        1,
+                        &solid_mask,
+                        *m,
+                        pr,
+                        pr_t,
+                        tw,
+                    ),
+                    _ => march_rans2d_mpi(
+                        &st,
+                        tb,
+                        &g,
+                        model,
+                        &bc,
+                        cfl,
+                        1,
+                        &solid_mask,
+                        *m,
+                        pr,
+                        pr_t,
+                        tw,
+                    ),
+                },
                 (Some(m), None) => {
                     // the perfect-gas viscous lane has its own fortran
                     // kernel; the eqair lane uses the eqair one.
@@ -4128,7 +4146,10 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
     // bodied. run_case_2d builds the turb state and solid mask from the
     // case config and routes it through march_rans2d_mpi under mpirun;
     // the body band is wall-treated at every rank count via solid_mask.
-    if mpi_launched() && matches!(model, ThermoModel::EqAir { .. }) {
+    if mpi_launched()
+        && (matches!(model, ThermoModel::EqAir { .. })
+            || matches!(model, ThermoModel::Perfect { .. }))
+    {
         return run_case_2d(cfg, path);
     }
     let g = match build_2d_mesh_in(&cfg.mesh, Some(&case_dir(path))) {
@@ -4176,6 +4197,14 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
         .turbulence
         .expect("validated: physics.turbulence present");
     let n = g.nx * g.ny;
+    // the immersed body: the solid cells carry the inert reference and
+    // the march sees the body's signed distance as its wall closure.
+    // without this the serial lane marched straight through the body
+    // while the mpi lane sealed it, and the two disagreed.
+    let body = case_body_fns(&cfg.body);
+    if let Some((dist, normal)) = &body {
+        apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
+    }
     // the profile inflow, built once and shared by any profile side.
     let profile: Option<nufor_core::InflowProfile> = match &cfg.boundaries.inflow_profile {
         Some(InflowProfileSpec::Blasius { leading_edge }) => {
@@ -4341,7 +4370,8 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
                 110.4,
                 cfg.physics.wall_temperature.unwrap_or(0.0),
                 cfg.numerics.threads.max(1),
-                None,
+                body.as_ref()
+                    .map(|(dist, _)| &**dist as &dyn Fn(f64, f64) -> f64),
             ) {
                 Ok(dt) => {
                     t += dt;
@@ -4358,6 +4388,13 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
             break;
         }
         steps += 1;
+        // the band projection runs after every step, so the solid cells and
+        // the first fluid row carry the wall closure into the next step.
+        // the mpi lane re-projects between its single-step chunks, and the
+        // serial lane has to do the same or the two drift apart.
+        if let Some((dist, normal)) = &body {
+            apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
+        }
         if let Some(p) = prog.as_mut() {
             p.tick(steps as u64, t, 0.0, &st, progress::SampleExtra::default());
         }

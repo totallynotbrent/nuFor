@@ -236,6 +236,27 @@ jobs:
             check "$np" mpi_perfect_viscous_reservoir_matches_rust
             check "$np" mpi_perfect_viscous_body_matches_rust
           done
+          # the perfect-gas coupled sa lane: the state and the nu_tilde
+          # plane have to match the serial oracle at every rank count, and
+          # the turbulence transport has to have moved nu_tilde.
+          for np in 1 2 3 4; do
+            check "$np" mpi_perfect_sa_matches_rust
+            check "$np" mpi_perfect_sa_reservoir_matches_rust
+            check "$np" mpi_perfect_sa_body_matches_rust
+          done
+          # the equilibrium-air coupled sa lane with a reservoir inflow:
+          # the eqair closure rebuilds the ghost from the edge cell's own
+          # internal energy, and the turbulence plane has to cross the seam
+          # with it.
+          for np in 1 2 3 4; do
+            check "$np" mpi_eqair_sa_reservoir_matches_rust
+          done
+          # the equilibrium-air viscous lane with a reservoir inflow: the
+          # ghost is re-derived from the edge cell on every stage, so the
+          # seam has to carry that state while the diffusion is active.
+          for np in 1 2 3 4; do
+            check "$np" mpi_eqair_viscous_reservoir_matches_rust
+          done
           # the five-species carrier gate: the seam disagreement must be
           # bitwise zero and the gather must reproduce the seed (asserted
           # inside the test)

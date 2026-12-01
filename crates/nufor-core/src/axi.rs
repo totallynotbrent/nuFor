@@ -600,6 +600,31 @@ pub fn advance2d_sa_model_rk2(
     // stage 1: euler + viscous + turb from (state, turb).
     let mut s1 = state.clone();
     let mut t1 = turb.clone();
+    // the solid interior is boundary scaffolding, not flow. the viscous
+    // add applies the body-wall face flux to both cells of the face, so
+    // a solid cell picks up the wall shear in its momentum. the euler
+    // stage restores the solids before the viscous add runs, so the
+    // restore has to be repeated here.
+    let solid_entry_rho: Vec<f64> = state.rho.clone();
+    let solid_entry_e: Vec<f64> = state.e.clone();
+    let restore_solids = |s: &mut ConservedState2d| {
+        if let Some(dist) = wall {
+            let band = 1.5 * g.dx.min(g.dy);
+            let wall_cache = crate::body::body_cache(g, dist, band);
+            for k in &wall_cache.solid_cells {
+                s.rho[*k] = solid_entry_rho[*k];
+                s.mx[*k] = 0.0;
+                s.my[*k] = 0.0;
+                s.e[*k] = solid_entry_e[*k];
+            }
+            for k in &wall_cache.pocket_cells {
+                s.rho[*k] = solid_entry_rho[*k];
+                s.mx[*k] = 0.0;
+                s.my[*k] = 0.0;
+                s.e[*k] = solid_entry_e[*k];
+            }
+        }
+    };
     let (u1, v1, et1) = cons_to_prim2d(&s1.rho, &s1.mx, &s1.my, &s1.e)?;
     let mut e1 = vec![0.0; n];
     for k in 0..n {
@@ -632,6 +657,7 @@ pub fn advance2d_sa_model_rk2(
         nthreads,
         wall,
     )?;
+    restore_solids(&mut s1);
     advance_turb(&mut t1, &s1, g, bc, dt1, None, nthreads)?;
     // stage 2 re-evaluates both operators at the stage-1 state (heun).
     let (u2, v2, et2) = cons_to_prim2d(&s1.rho, &s1.mx, &s1.my, &s1.e)?;
@@ -666,6 +692,7 @@ pub fn advance2d_sa_model_rk2(
         nthreads,
         wall,
     )?;
+    restore_solids(&mut s1);
     advance_turb(&mut t1, &s1, g, bc, dt2, None, nthreads)?;
     // heun average of the original and the twice-advanced state.
     for k in 0..n {

@@ -250,16 +250,32 @@ The parity matrix runs at np=1 through np=5, five counts, and the fifth
 is chosen because at that count the outermost rank owns no body cell. The
 collected gate artefact lives in `cases/mpi-parity/gates.json`, and
 `cases/mpi-parity/verify_committed_gate.py` re-judges it without spending
-nine minutes of MPI time; pass `--rerun` to regenerate it from the built
-binaries and compare every number. The matrix covers the plain
+the MPI time; pass `--rerun` to regenerate it from the built binaries and
+compare every number. The committed artefact carries 230 passing checks
+over seventeen lanes at five rank counts. The matrix covers the plain
 perfect-gas lane and its reservoir and body-mask variants, the perfect-gas
-viscous lane with its own reservoir and body gates, alongside the
-equilibrium-air reservoir lane, and the reservoir boundary in both
-two-temperature lanes, so the published artefact carries the seam evidence
-for every boundary the two closures support.
+viscous lane with its own reservoir and body gates, the perfect-gas coupled
+SA lane with its own reservoir and body gates, alongside the
+equilibrium-air reservoir lane, the equilibrium-air viscous lane with a
+reservoir inflow, the equilibrium-air coupled SA lane with a
+reservoir inflow, and the reservoir boundary in both two-temperature
+lanes, so the published artefact carries the seam evidence for every
+boundary the two closures support.
 
-Each lane runs at np=1 and np=2 in CI, with the two-temperature lane and
-the body lane entered twice, because the launcher can lose the race
+The equilibrium-air viscous reservoir lane was the last seam the matrix
+was missing, and finding it exposed a real defect in the Fortran MPI step.
+The step reseeds the domain-edge ghost columns after the first Euler stage
+but not after the second, so the second viscous add read a stale stage-one
+ghost while the serial Rust oracle pads the current edge cell into its
+ghost. The corner cell then carried 3.501e-7 of y-momentum difference
+against the oracle, rank-invariant at every count because the defect is in
+the scheme and not in the decomposition. Reseeding the stage-two ghosts
+closes it: the lane now sits at 4.770e-15 across np=1 through np=5, with
+the edge density moved 0.786 and the edge energy moved 0.885 so the gate
+cannot pass with the reservoir or the diffusion switched off.
+
+Each lane runs at np=1 through np=4 in CI, with the two-temperature lane
+and the body lane entered twice, because the launcher can lose the race
 between the MPI teardown and the test harness exit while the test itself
 still passed. np=1 is the anchor: it runs the same MPI
 code path with a single rank and must reproduce the serial result exactly, so
@@ -267,6 +283,16 @@ any divergence between the two implementations surfaces before multi-rank
 effects can muddy the cause. Setting `NF_GATE_NOPERT=1` on the SA gate runs
 it against the unperturbed uniform seed, which is the degenerate regime the
 CLI e2e comparison rides on.
+
+The local gate in `tools/regression.sh` runs the same sixteen lanes under
+mpirun at np=1, np=2, and np=4. It used to invoke the gate binary bare,
+which put the whole suite on a single rank: no rank seam, no halo exchange,
+no gather, and no global time-step reduction. The bare run could therefore
+only ever catch a defect in the serial kernel. np=2 and np=4 put the seam at
+two different places in the grid, so a seam that holds at one decomposition
+and fails at another fails the local gate. The capsule fixture is the one
+exception: it is a shape test rather than a decomposition, so it stays on a
+single rank.
 
 The body gate earned its place the hard way. The first gates were body-free,
 and the march corrupted on any real body case at 2+ ranks: the y sweep built
@@ -366,6 +392,143 @@ rectangle, and it is the same at every rank count, so it is a cross-language
 difference in the body-adjacent viscous stencil rather than a seam effect.
 The gate keeps the 1e-7 body tolerance until that face is matched term for
 term.
+
+## The perfect-gas coupled SA lane
+
+The coupled Spalart-Allmaras lane had the same closure split as the
+laminar viscous lane: the Fortran SA step reads its transport properties
+from the equilibrium-air closure, so it could not serve a perfect-gas case.
+The perfect-gas closure branches already existed in the transport
+subroutines, but the SA step itself was wired to the equilibrium-air Euler
+kernel and to the CEA closure flag throughout.
+
+The perfect-gas SA step has its own bridge now:
+`nfor_mpi_step_pg_sa` in `fortran/api/nuforpg2dmpi.f90`, driven by
+`march_perfect_rans2d_mpi` in `crates/nufor-core/src/ffi_mpi.rs`. It
+mirrors the equilibrium-air `nfor_mpi_step_sa` op for op and differs in two
+places: the Euler stage is the perfect-gas kernel `pg2d_stage`, and every
+transport subroutine receives the perfect-gas closure flag.
+
+The turbulence plane is the extra piece of state on this lane. `nu_tilde`
+is carved into the rank slabs with the conserved field, exchanged across
+the seam inside the step, and gathered at the end. The gathered plane is
+then broadcast back to every rank, because the next chunk carves its slab
+from it and a non-root rank that missed the broadcast would re-carve from
+the seed value. The wall-distance field travels with it, since the SA
+source closure needs the distance to the wall at every cell.
+
+Two gates cover it. The core gate compares the gathered conserved fields
+and the gathered `nu_tilde` against the serial Rust oracle
+`advance2d_sa_model_rk2` at every rank count, and asserts that `nu_tilde`
+actually moved off its seed value. The command-level gate marches a case on
+disk at np=1 through np=4 and asserts the restart files are byte-identical
+across the rank counts and within 1e-8 of the serial Rust march.
+
+The measured parity against the serial Rust oracle is 1.379e-14 at every
+rank count from np=1 to np=4, the same number at each one, and `nu_tilde`
+moves by 8.785e-4 relative over the march, so the gate is exercising the
+transport rather than an inert field. The command-level comparison against
+the serial Rust march is 7.092e-9, which is the roundoff floor between two
+implementations of the same scheme rather than a rank effect.
+
+One closure detail is worth recording, because it is the kind of thing that
+silently changes the answer. The eddy viscosity and the SA transport
+closure use the constant `mu0`, paired with the local density as `mu0/rho`.
+The viscous add uses a per-cell Sutherland viscosity evaluated on the
+perfect-gas temperature. The two differ, and the Rust oracle makes the
+same split: `eddy_viscosity` and `advance_turb` take `sa.mu`, while
+`add_viscous_cells_mu` takes the per-cell `mu_cells`. The Fortran step
+follows that split rather than using one viscosity for all three.
+
+The reservoir and body variants of the lane each needed a gate of their
+own, and writing them found two real defects that the plain lane could not
+see.
+
+The reservoir variant: a subsonic reservoir feeds the west edge, and the
+ghost is rebuilt inside the kernel from the edge cell's own pressure. The
+measured parity against the serial Rust oracle is 1.555e-14 at every rank
+count from np=1 to np=4, the same number at each one. The edge cell moves
+by 7.380e-1 relative and `nu_tilde` moves by 3.644e-1, so neither the
+inflow nor the transport can be inert.
+
+The body variant: a grid-aligned rectangle seals part of the channel. The
+measured parity is 4.853e-15 at every rank count, and the solid cells come
+back with a frozen residual of exactly zero.
+
+Both variants were at 2.5e-6 before the fixes below, and both failed at
+np=1 as well, which is how the defects were separated from rank effects.
+
+The first defect was in the Rust SA lane. The viscous add applies the
+body-wall face flux to both cells of the face, so a solid cell picks up
+the wall shear in its momentum. The Euler stage restores the solid cells to
+their entry state, but that restore ran before the viscous add, so nothing
+undid the shear. The Rust oracle therefore left a small non-zero `my` in
+the solid cells, at 5.628e-6 against the Fortran lane's exact zero, and the
+eddy-viscosity coupling amplified that into the momentum field. The fix is
+in `crates/nufor-core/src/axi.rs`: the SA lane restores the solid cells
+again after each viscous add.
+
+The second defect was in the Fortran step. The solid restore ran after the
+halo exchange, so the ghost columns a neighbouring rank read carried the
+pre-restore solid state while the interior cells carried the restored one.
+The two sides of a seam then saw two different solid states. The
+divergence was confined to the three columns around the seam, 1.9e-11
+absolute against 1e-15 elsewhere. The fix is in
+`fortran/api/nuforpg2dmpi.f90`: the restore runs before the exchange.
+
+A third, smaller change belongs to the same family. The SA diffusivity cap
+is global, and the Fortran step reduces it over the ranks itself. The Rust
+drivers were computing a local cap from their own slab and passing it in,
+which only worked while the local value stayed looser than the global one.
+The drivers now pass a non-binding cap and let the Fortran side own the
+global reduction. The Fortran SA step also now floors the turbulence
+maximum at `nu_tilde_inf`, which is what the Rust oracle does and what
+keeps the two caps identical once the transported field drops below its
+seed.
+
+The command-level gate for the body variant found two more defects, both
+in the serial command-line SA lane rather than in the MPI lane.
+
+The serial lane ignored the body entirely. It marched the uniform seed
+with no solid fill and no wall closure, so the flow went straight through
+the body while the MPI lane sealed it. The comparison between the two
+paths showed a momentum difference of 100 percent and a density difference
+of 17 percent, at the same rank counts on both sides.
+
+The serial lane also projected the band cells once, before the march,
+rather than after every step. The band projection is what carries the
+wall closure into the first fluid row, so a march that ran many steps
+without re-projecting drifted away from the MPI lane, which re-projects
+between its single-step chunks. The measured difference was 5.55e5
+relative before the two fixes and 4.640e-14 after them.
+
+Both fixes are in `crates/nufor-cli/src/main.rs`: the serial SA lane now
+fills the solid cells and passes the body's signed distance to the march,
+and it re-projects the band after every step.
+
+The gate uses a grid-aligned rectangular body rather than a sphere. The
+MPI lane carries a solid mask rather than a signed distance, so a body
+whose surface cuts through a cell face cannot be represented the same way
+on both sides: the Rust lane seals the chord-crossed faces and the mask
+lane cannot. A rectangle whose faces land on cell faces is representable
+exactly, and the plain Euler lane with the same rectangle agrees at
+3.456e-12.
+
+The equilibrium-air coupled SA lane with a reservoir inflow is gated too.
+The eqair closure rebuilds the ghost from the edge cell's own internal
+energy rather than from a pressure, and the turbulence plane has to cross
+the seam with it. The lane agrees with the serial oracle at every rank
+count from np=1 to np=4, with the edge cell moving by 9.237e-1 relative
+and `nu_tilde` by 7.512e-1.
+
+That gate needed one measurement to get right. The first version compared
+the y-momentum on a difference normalised by the y-momentum plane's own
+maximum, and read 1.215e-10 at every rank count. The absolute difference
+is 5.788e-14, on a plane whose largest value is 4.762e-4. The reservoir
+carries no tangential velocity, so the plane is nearly empty and the
+relative number measured that emptiness rather than the lanes' agreement.
+The gate now judges the y-momentum on its absolute difference and keeps
+the relative bound for the fields that carry real magnitude.
 
 ## The command-line lane
 

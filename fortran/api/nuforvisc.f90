@@ -123,11 +123,11 @@ contains
     do i = 3, nx_l+2
       do f = 2, ny_
         muf = 0.5_DP * (mu(i,f-1) + mu(i,f))
-        gux = 0.5_DP * (gu(1,i,f-1) + gu(1,i,f))
-        guy = 0.5_DP * (gu(2,i,f-1) + gu(2,i,f))
-        gvx = 0.5_DP * (gu(3,i,f-1) + gu(3,i,f))
-        gvy = 0.5_DP * (gu(4,i,f-1) + gu(4,i,f))
-        gty = 0.5_DP * (gu(6,i,f-1) + gu(6,i,f))
+        gux = gu(1,i,f-1) + 0.5_DP * (gu(1,i,f) - gu(1,i,f-1))
+        guy = gu(2,i,f-1) + 0.5_DP * (gu(2,i,f) - gu(2,i,f-1))
+        gvx = gu(3,i,f-1) + 0.5_DP * (gu(3,i,f) - gu(3,i,f-1))
+        gvy = gu(4,i,f-1) + 0.5_DP * (gu(4,i,f) - gu(4,i,f-1))
+        gty = gu(6,i,f-1) + 0.5_DP * (gu(6,i,f) - gu(6,i,f-1))
         divw = gux + gvy
         txy = muf * (guy + gvx)
         tyy = muf * (gvy * 2.0_DP - divw * 2.0_DP / 3.0_DP)
@@ -442,11 +442,16 @@ contains
         else
           mu_tf = 0.0_DP
         end if
-        gux = 0.5_DP * (gu(1,i,j) + gu(1,i+1,j))
-        guy = 0.5_DP * (gu(2,i,j) + gu(2,i+1,j))
-        gvx = 0.5_DP * (gu(3,i,j) + gu(3,i+1,j))
-        gvy = 0.5_DP * (gu(4,i,j) + gu(4,i+1,j))
-        gtx = 0.5_DP * (gu(5,i,j) + gu(5,i+1,j))
+        ! rust's face_grad_interp interpolates as a + w*(b-a) with w the
+        ! face's position between the two cell centres. on a uniform grid
+        ! w is 0.5, but the two forms are not the same in floating point,
+        ! and the shear terms cancel two large gradients, so the form has
+        ! to match exactly.
+        gux = gu(1,i,j) + 0.5_DP * (gu(1,i+1,j) - gu(1,i,j))
+        guy = gu(2,i,j) + 0.5_DP * (gu(2,i+1,j) - gu(2,i,j))
+        gvx = gu(3,i,j) + 0.5_DP * (gu(3,i+1,j) - gu(3,i,j))
+        gvy = gu(4,i,j) + 0.5_DP * (gu(4,i+1,j) - gu(4,i,j))
+        gtx = gu(5,i,j) + 0.5_DP * (gu(5,i+1,j) - gu(5,i,j))
         divw = gux + gvy
         txx = (muf + mu_tf) * (gux * 2.0_DP - divw * 2.0_DP / 3.0_DP)
         txy = (muf + mu_tf) * (guy + gvx)
@@ -503,11 +508,11 @@ contains
         else
           mu_tf = 0.0_DP
         end if
-        gux = 0.5_DP * (gu(1,i,f-1) + gu(1,i,f))
-        guy = 0.5_DP * (gu(2,i,f-1) + gu(2,i,f))
-        gvx = 0.5_DP * (gu(3,i,f-1) + gu(3,i,f))
-        gvy = 0.5_DP * (gu(4,i,f-1) + gu(4,i,f))
-        gty = 0.5_DP * (gu(6,i,f-1) + gu(6,i,f))
+        gux = gu(1,i,f-1) + 0.5_DP * (gu(1,i,f) - gu(1,i,f-1))
+        guy = gu(2,i,f-1) + 0.5_DP * (gu(2,i,f) - gu(2,i,f-1))
+        gvx = gu(3,i,f-1) + 0.5_DP * (gu(3,i,f) - gu(3,i,f-1))
+        gvy = gu(4,i,f-1) + 0.5_DP * (gu(4,i,f) - gu(4,i,f-1))
+        gty = gu(6,i,f-1) + 0.5_DP * (gu(6,i,f) - gu(6,i,f-1))
         divw = gux + gvy
         txy = (muf + mu_tf) * (guy + gvx)
         tyy = (muf + mu_tf) * (gvy * 2.0_DP - divw * 2.0_DP / 3.0_DP)

@@ -85,9 +85,32 @@ PERFECT_BODY_LANE = "perfect_body"
 PERFECT_VISCOUS_RESERVOIR_LANE = "perfect_viscous_reservoir"
 PERFECT_VISCOUS_BODY_LANE = "perfect_viscous_body"
 
+# the perfect-gas coupled sa lane: the turbulence plane has to travel
+# across the rank seam with the state, and the transport has to have
+# actually moved nu_tilde rather than leaving it at its seed.
+PERFECT_SA_LANE = "perfect_sa"
+
+# the perfect-gas coupled sa lane with a reservoir inflow and with a
+# body mask: the turbulence plane has to cross the seam in both cases,
+# and the body wall has to seal the momentum the eddy viscosity carries.
+PERFECT_SA_RESERVOIR_LANE = "perfect_sa_reservoir"
+PERFECT_SA_BODY_LANE = "perfect_sa_body"
+
 # the equilibrium-air reservoir lane: the ghost is re-derived from the
 # edge cell on every stage, so the rank seam has to carry that state.
 EQAIR_RESERVOIR_LANE = "eqair_reservoir"
+
+# the equilibrium-air coupled sa lane with a reservoir inflow: the ghost
+# expands against the edge cell's own internal energy, and the turbulence
+# plane has to cross the seam with the state.
+EQAIR_SA_RESERVOIR_LANE = "eqair_sa_reservoir"
+
+# the equilibrium-air viscous lane with a reservoir inflow: the ghost
+# expands against the edge cell's own internal energy on every stage, so
+# the reservoir state has to cross the rank seam while the diffusion is
+# active. this is the one closure/variant combination the matrix was
+# missing: every other pairing of closure, lane and boundary had a gate.
+EQAIR_VISCOUS_RESERVOIR_LANE = "eqair_viscous_reservoir"
 
 # the reservoir boundary in the two-temperature lanes: both of them used
 # to march the boundary as transmissive.
@@ -247,7 +270,12 @@ def main():
         PERFECT_BODY_LANE: "mpi_perfect_body_matches_rust",
         PERFECT_VISCOUS_RESERVOIR_LANE: "mpi_perfect_viscous_reservoir_matches_rust",
         PERFECT_VISCOUS_BODY_LANE: "mpi_perfect_viscous_body_matches_rust",
+        PERFECT_SA_LANE: "mpi_perfect_sa_matches_rust",
+        PERFECT_SA_RESERVOIR_LANE: "mpi_perfect_sa_reservoir_matches_rust",
+        PERFECT_SA_BODY_LANE: "mpi_perfect_sa_body_matches_rust",
         EQAIR_RESERVOIR_LANE: "mpi_eqair_reservoir_matches_rust",
+        EQAIR_SA_RESERVOIR_LANE: "mpi_eqair_sa_reservoir_matches_rust",
+        EQAIR_VISCOUS_RESERVOIR_LANE: "mpi_eqair_viscous_reservoir_matches_rust",
         TWOT_RESERVOIR_LANE: "mpi_2t_reservoir_matches_rust",
         PG2T_RESERVOIR_LANE: "mpi_pg2t_reservoir_matches_rust",
     }
@@ -450,6 +478,57 @@ def main():
             )
             > 1.0e-12,
         )
+        perfect_sa = results[f"{PERFECT_SA_LANE}_np{np_value}"]
+        check(
+            f"perfect_sa_matches_the_serial_oracle_at_np{np_value}",
+            perfect_sa["passed"]
+            and float(perfect_sa["measured"].get("perfect_sa_worst_rel_diff", 1.0)) <= 1.0e-10,
+        )
+        check(
+            f"perfect_sa_actually_transports_at_np{np_value}",
+            float(perfect_sa["measured"].get("perfect_sa_nu_tilde_moved", 0.0)) > 1.0e-12,
+        )
+        perfect_sa_res = results[f"{PERFECT_SA_RESERVOIR_LANE}_np{np_value}"]
+        check(
+            f"perfect_sa_reservoir_matches_the_serial_oracle_at_np{np_value}",
+            perfect_sa_res["passed"]
+            and float(
+                perfect_sa_res["measured"].get("perfect_sa_reservoir_worst_rel_diff", 1.0)
+            )
+            <= 1.0e-10,
+        )
+        check(
+            f"perfect_sa_reservoir_actually_transports_at_np{np_value}",
+            float(
+                perfect_sa_res["measured"].get("perfect_sa_reservoir_nu_tilde_moved", 0.0)
+            )
+            > 1.0e-12,
+        )
+        check(
+            f"perfect_sa_reservoir_moves_the_edge_at_np{np_value}",
+            float(
+                perfect_sa_res["measured"].get("perfect_sa_reservoir_edge_moved", 0.0)
+            )
+            > 1.0e-6,
+        )
+        perfect_sa_body = results[f"{PERFECT_SA_BODY_LANE}_np{np_value}"]
+        check(
+            f"perfect_sa_body_matches_the_serial_oracle_at_np{np_value}",
+            perfect_sa_body["passed"]
+            and float(
+                perfect_sa_body["measured"].get("perfect_sa_body_worst_rel_diff", 1.0)
+            )
+            <= 1.0e-7,
+        )
+        check(
+            f"perfect_sa_body_solids_stay_frozen_at_np{np_value}",
+            float(
+                perfect_sa_body["measured"].get(
+                    "perfect_sa_body_solid_frozen_residual", 1.0
+                )
+            )
+            == 0.0,
+        )
         eqair_res = results[f"{EQAIR_RESERVOIR_LANE}_np{np_value}"]
         check(
             f"eqair_reservoir_matches_the_serial_oracle_at_np{np_value}",
@@ -460,6 +539,65 @@ def main():
         check(
             f"eqair_reservoir_actually_moves_the_edge_at_np{np_value}",
             float(eqair_res["measured"].get("eqair_reservoir_edge_moved", 0.0)) > 1.0e-6,
+        )
+        eqair_sa_res = results[f"{EQAIR_SA_RESERVOIR_LANE}_np{np_value}"]
+        check(
+            f"eqair_sa_reservoir_matches_the_serial_oracle_at_np{np_value}",
+            eqair_sa_res["passed"]
+            and float(
+                eqair_sa_res["measured"].get("eqair_sa_reservoir_worst_rel_diff", 1.0)
+            )
+            <= 1.0e-10,
+        )
+        # the y-momentum plane carries no tangential velocity at a
+        # reservoir, so it is judged on its absolute difference: a
+        # roundoff-sized absolute difference against a near-empty plane
+        # would otherwise read as a four-order relative one.
+        check(
+            f"eqair_sa_reservoir_y_momentum_is_roundoff_at_np{np_value}",
+            float(
+                eqair_sa_res["measured"].get("eqair_sa_reservoir_my_abs_diff", 1.0)
+            )
+            <= 1.0e-11,
+        )
+        check(
+            f"eqair_sa_reservoir_actually_moves_the_edge_at_np{np_value}",
+            float(eqair_sa_res["measured"].get("eqair_sa_reservoir_edge_moved", 0.0))
+            > 1.0e-6,
+        )
+        check(
+            f"eqair_sa_reservoir_actually_transports_at_np{np_value}",
+            float(
+                eqair_sa_res["measured"].get("eqair_sa_reservoir_nu_tilde_moved", 0.0)
+            )
+            > 1.0e-12,
+        )
+        eqair_visc_res = results[f"{EQAIR_VISCOUS_RESERVOIR_LANE}_np{np_value}"]
+        check(
+            f"eqair_viscous_reservoir_matches_the_serial_oracle_at_np{np_value}",
+            eqair_visc_res["passed"]
+            and float(
+                eqair_visc_res["measured"].get(
+                    "eqair_viscous_reservoir_worst_rel_diff", 1.0
+                )
+            )
+            <= 1.0e-10,
+        )
+        check(
+            f"eqair_viscous_reservoir_actually_moves_the_edge_at_np{np_value}",
+            float(
+                eqair_visc_res["measured"].get("eqair_viscous_reservoir_edge_moved", 0.0)
+            )
+            > 1.0e-6,
+        )
+        check(
+            f"eqair_viscous_reservoir_actually_moves_the_edge_energy_at_np{np_value}",
+            float(
+                eqair_visc_res["measured"].get(
+                    "eqair_viscous_reservoir_energy_moved", 0.0
+                )
+            )
+            > 1.0e-6,
         )
         twot_res = results[f"{TWOT_RESERVOIR_LANE}_np{np_value}"]
         check(
