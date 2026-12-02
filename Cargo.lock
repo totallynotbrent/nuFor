@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "nufor-cli"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "nufor-config",
  "nufor-core",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "nufor-config"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "nufor-core"
-version = "1.2.0"
+version = "2.0.0"
 dependencies = [
  "nufor-config",
  "png",
