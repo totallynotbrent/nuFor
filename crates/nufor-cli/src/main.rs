@@ -37,6 +37,7 @@ mod mesh_io;
 mod progress;
 mod quasi1d;
 mod stlcut;
+mod termination;
 mod watch;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1419,7 +1420,6 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
         }
     }
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if let Some(ms) = get_adhoc_max_steps() {
         ms
     } else if cfg.time.max_steps > 0 {
@@ -1472,7 +1472,14 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
         });
     }
     let mut prog = progress::Progress::new(path, "2d-axi");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         // the viscosity scale is computed BEFORE the mutable borrows: it
         // needs the state and the composition, and the march needs both
         // mutably.
@@ -1663,6 +1670,10 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
                 apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
             }
         }
+        // the residual is the change the step made to the conserved
+        // field, measured against the field the step started from and
+        // after the wall restore, so it covers everything the step wrote.
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped_axi {
@@ -1751,8 +1762,19 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
+        // the residual lines ride the summary only when the case asked
+        // for a residual, so an ordinary run's output stays as it was.
+        let residual_lines = if term.wanted() {
+            format!(
+                "\nfinal residual: {:.3e}\nconverged: {}",
+                term.residual(),
+                term.converged()
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "case {} ({})\nthink: axisymmetric, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s{}",
+            "case {} ({})\nthink: axisymmetric, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s{}{}",
             cfg.metadata.name,
             path,
             g.nx,
@@ -1760,6 +1782,7 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
             steps,
             t,
             t0.elapsed().as_secs_f64(),
+            residual_lines,
             tank_slot
                 .as_ref()
                 .map(|tk| format!(
@@ -1829,7 +1852,6 @@ fn march_msh_uniform(
     model: ThermoModel,
 ) -> i32 {
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -1840,7 +1862,14 @@ fn march_msh_uniform(
     let (mut t, mut steps) = (0.0, 0usize);
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "2d-msh");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(st);
         let stepped = match cfg.numerics.reconstruction {
             Reconstruction::Muscl => advance_ugrid_recon(st, &ug, gamma, cfl, model, true),
             Reconstruction::FirstOrder => advance_ugrid_recon(st, &ug, gamma, cfl, model, false),
@@ -1854,6 +1883,7 @@ fn march_msh_uniform(
             }
         };
         t += dt_last;
+        term.measure(st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             p.tick(
@@ -1886,15 +1916,27 @@ fn march_msh_uniform(
                 println!("state dump: {rpath}");
             }
         }
+        // the residual lines ride the summary only when the case asked
+        // for a residual.
+        let residual_lines = if term.wanted() {
+            format!(
+                "\nfinal residual: {:.3e}\nconverged: {}",
+                term.residual(),
+                term.converged()
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.5}\nwall: {:.3}s",
+            "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.5}\nwall: {:.3}s{}",
             cfg.metadata.name,
             path,
             nc,
             ug.face_left.len(),
             steps,
             t,
-            t0.elapsed().as_secs_f64()
+            t0.elapsed().as_secs_f64(),
+            residual_lines
         );
         0
     } else {
@@ -1965,7 +2007,6 @@ fn run_case_axi_curv(cfg: &CaseConfig, path: &str) -> i32 {
         p: p0,
     };
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -1976,7 +2017,14 @@ fn run_case_axi_curv(cfg: &CaseConfig, path: &str) -> i32 {
     let mut steps = 0usize;
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "2d-ogrid");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         let stepped_curv = advance2d_axi_curv(&mut st, &g, model, cfl, fs);
         match stepped_curv {
             Ok((dt, _)) => t += dt,
@@ -1986,6 +2034,7 @@ fn run_case_axi_curv(cfg: &CaseConfig, path: &str) -> i32 {
                 break;
             }
         }
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped_curv {
@@ -2011,15 +2060,27 @@ fn run_case_axi_curv(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
+        // the residual lines ride the summary only when the case asked
+        // for a residual.
+        let residual_lines = if term.wanted() {
+            format!(
+                "\nfinal residual: {:.3e}\nconverged: {}",
+                term.residual(),
+                term.converged()
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "case {} ({})\nthink: axisymmetric o-grid, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+            "case {} ({})\nthink: axisymmetric o-grid, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s{}",
             cfg.metadata.name,
             path,
             g.nx,
             g.ny,
             steps,
             t,
-            t0.elapsed().as_secs_f64()
+            t0.elapsed().as_secs_f64(),
+            residual_lines
         );
         let dir = case_dir(path);
         let dst = dir.join(format!("{}.vtk", cfg.metadata.name));
@@ -2831,7 +2892,16 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
         let mu0 = cfg.physics.mu.filter(|m| *m > 0.0);
         let pr = cfg.physics.pr;
         let tw = cfg.physics.wall_temperature.unwrap_or(0.0);
-        while t < t_end && steps < max_steps {
+        // the stop conditions the case asked for: the stop time, the step
+        // cap, and the residual target. every rank holds the same full
+        // state after the broadcast, so the residual and the stop
+        // decision are the same on every rank.
+        let mut term = termination::Termination2d::from_case(cfg, max_steps);
+        loop {
+            if !term.keep_going(t, steps) {
+                break;
+            }
+            term.snapshot(&st);
             let pr_t = turb.as_ref().map_or(0.9, |tb| tb.params.pr_t);
             let r = match (&mu0, &turb) {
                 (Some(m), Some(tb)) => match model {
@@ -2984,6 +3054,10 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
             // refresh every rank's full state from rank 0 so the next chunk
             // carves identical slabs (and band projection lands everywhere)
             let _ = mpi_bcast_state(&mut st);
+            // the residual is the change the step made to the conserved
+            // field. every rank now holds the same full state, so the
+            // residual and the stop decision are the same on every rank.
+            term.measure(&st);
             steps += 1;
             if let Some(p) = prog.as_mut() {
                 p.tick(
@@ -3010,9 +3084,20 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
+        // the residual lines ride the summary only when the case asked
+        // for a residual.
+        let residual_lines = if term.wanted() {
+            format!(
+                "\nfinal residual: {:.3e}\nconverged: {}",
+                term.residual(),
+                term.converged()
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "case {} ({}) [mpi]\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name, path, g.nx, g.ny, steps, t, wall
+            "case {} ({}) [mpi]\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s{}",
+            cfg.metadata.name, path, g.nx, g.ny, steps, t, wall, residual_lines
         );
         eprintln!(
             "dbg: rank0 state rho [{:.6},{:.6}] e [{:.6e},{:.6e}] steps={steps} t={t:.6e}",
@@ -3189,7 +3274,19 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
     let mut steps = 0usize;
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "2d");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target. the target was the one the 2d lanes
+    // ignored, so a case that set it ran to its cap and said nothing
+    // about the convergence it never checked.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        // the pre-step state: the residual is the change the step made,
+        // so it has to be measured against the field the step started
+        // from.
+        term.snapshot(&st);
         let stepped = if let Some(sp) = combustion_state.as_mut() {
             let mu_case = cfg.physics.mu.unwrap_or(0.0);
             if mu_case > 0.0 {
@@ -3377,6 +3474,12 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
                 .map_err(|e| eprintln!("park2t substep error: {e}"))
                 .ok();
         }
+        // the residual is the change the step made to the conserved
+        // field, measured against the field the step started from. it
+        // is measured after the solid fill and the park2t substep, so
+        // it covers everything the step wrote rather than the
+        // inviscid stage alone.
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped {
@@ -3472,10 +3575,28 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
             p.finish(true, steps as u64, t);
         }
         let wall = t0.elapsed().as_secs_f64();
-        println!(
-            "case {} ({})\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name, path, g.nx, g.ny, steps, t, wall
-        );
+        // the residual and the convergence verdict ride the summary
+        // when the case asked for them: a case that sets a residual
+        // target wants to know whether the march met it.
+        if term.wanted() {
+            println!(
+                "case {} ({})\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nfinal residual: {:.3e}\nconverged: {}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                steps,
+                t,
+                term.residual(),
+                term.converged(),
+                wall
+            );
+        } else {
+            println!(
+                "case {} ({})\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+                cfg.metadata.name, path, g.nx, g.ny, steps, t, wall
+            );
+        }
         let rc = write_case_vtk2d_model(
             path,
             &cfg.metadata.name,
@@ -4344,7 +4465,6 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
         },
     };
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -4358,7 +4478,14 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
     // local time stepping trades time accuracy for convergence speed: the
     // wall-clock budget goes to sweeps toward the steady state.
     let lts = cfg.numerics.local_time_stepping;
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         let stepped = if lts {
             match advance2d_sa_lts(&mut st, &mut turb, &g, gamma, cfl, true, &bc) {
                 Ok(dt) => {
@@ -4405,6 +4532,9 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
         if !stepped {
             break;
         }
+        // the residual is measured after the band projection, so it
+        // covers everything the step wrote.
+        term.measure(&st);
         steps += 1;
         // the band projection runs after every step, so the solid cells and
         // the first fluid row carry the wall closure into the next step.
@@ -4421,16 +4551,31 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
-        println!(
-            "case {} ({})\nthink: rans 2d sa, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name,
-            path,
-            g.nx,
-            g.ny,
-            steps,
-            t,
-            t0.elapsed().as_secs_f64()
-        );
+        if term.wanted() {
+            println!(
+                "case {} ({})\nthink: rans 2d sa, {}x{}\nsteps: {}\ntime: {:.4}\nfinal residual: {:.3e}\nconverged: {}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                steps,
+                t,
+                term.residual(),
+                term.converged(),
+                t0.elapsed().as_secs_f64()
+            );
+        } else {
+            println!(
+                "case {} ({})\nthink: rans 2d sa, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                steps,
+                t,
+                t0.elapsed().as_secs_f64()
+            );
+        }
         // report skin friction along the solid walls: tau_w = mu du/dy at the
         // first cell off the wall, cf = 2 tau_w / (rho_inf u_inf^2).
         let report_cf = |label: &str, wall_low: bool| {
@@ -4611,7 +4756,6 @@ fn run_case_2d_msh(cfg: &CaseConfig, path: &str, msh_path: &str) -> i32 {
         .unwrap();
     let mut st = ConservedState2d { rho, mx, my, e };
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -4621,7 +4765,14 @@ fn run_case_2d_msh(cfg: &CaseConfig, path: &str, msh_path: &str) -> i32 {
     let (mut t, mut steps) = (0.0, 0usize);
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "2d-msh");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         let stepped_msh = match cfg.numerics.reconstruction {
             Reconstruction::Muscl => advance_ugrid_recon(&mut st, &ug, gamma, cfl, model, true),
             Reconstruction::FirstOrder => advance_ugrid(&mut st, &ug, gamma, cfl, model),
@@ -4634,6 +4785,7 @@ fn run_case_2d_msh(cfg: &CaseConfig, path: &str, msh_path: &str) -> i32 {
                 break;
             }
         }
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped_msh {
@@ -4653,16 +4805,31 @@ fn run_case_2d_msh(cfg: &CaseConfig, path: &str, msh_path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
-        println!(
-            "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name,
-            path,
-            nc,
-            ug.face_left.len(),
-            steps,
-            t,
-            t0.elapsed().as_secs_f64()
-        );
+        if term.wanted() {
+            println!(
+                "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.4}\nfinal residual: {:.3e}\nconverged: {}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                nc,
+                ug.face_left.len(),
+                steps,
+                t,
+                term.residual(),
+                term.converged(),
+                t0.elapsed().as_secs_f64()
+            );
+        } else {
+            println!(
+                "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                nc,
+                ug.face_left.len(),
+                steps,
+                t,
+                t0.elapsed().as_secs_f64()
+            );
+        }
         0
     } else {
         if let Some(p) = prog.as_mut() {
@@ -4691,7 +4858,6 @@ fn run_case_3d(cfg: &CaseConfig, path: &str) -> i32 {
         }
     };
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -4702,7 +4868,14 @@ fn run_case_3d(cfg: &CaseConfig, path: &str) -> i32 {
     let mut steps = 0usize;
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "3d");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination3d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         let stepped_3d = advance3d_rk2(&mut st, &g, gamma, cfl, true);
         match stepped_3d {
             Ok((dt, _)) => t += dt,
@@ -4712,6 +4885,7 @@ fn run_case_3d(cfg: &CaseConfig, path: &str) -> i32 {
                 break;
             }
         }
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped_3d {
@@ -4731,17 +4905,33 @@ fn run_case_3d(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
-        println!(
-            "case {} ({})\nthink: 3d blast, {}x{}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name,
-            path,
-            g.nx,
-            g.ny,
-            g.nz,
-            steps,
-            t,
-            t0.elapsed().as_secs_f64()
-        );
+        if term.wanted() {
+            println!(
+                "case {} ({})\nthink: 3d blast, {}x{}x{}\nsteps: {}\ntime: {:.4}\nfinal residual: {:.3e}\nconverged: {}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                g.nz,
+                steps,
+                t,
+                term.residual(),
+                term.converged(),
+                t0.elapsed().as_secs_f64()
+            );
+        } else {
+            println!(
+                "case {} ({})\nthink: 3d blast, {}x{}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                g.nz,
+                steps,
+                t,
+                t0.elapsed().as_secs_f64()
+            );
+        }
         write_case_vtk3d(path, &cfg.metadata.name, &g, &st, gamma)
     } else {
         if let Some(p) = prog.as_mut() {

@@ -116,7 +116,7 @@ jobs:
           # body-masked march. the sharded kernels evaluate their stencils
           # in parallel and apply the results in canonical order, so the
           # thread count changes the schedule and nothing else.
-          bin=$(ls -t target/debug/deps/parallel_planar-* | grep -v '\.d$' | head -1)
+          bin=$(python3 tools/test_binary.py parallel_planar)
           for test in \
             model_euler_march_is_bit_identical_at_every_thread_count \
             model_viscous_march_is_bit_identical_at_every_thread_count \
@@ -172,7 +172,7 @@ jobs:
       - name: MPI parity smoke (np=1 + np=2)
         shell: bash
         run: |
-          bin=$(ls -t target/debug/deps/mpi_parity-* | grep -v '\.d$' | head -1)
+          bin=$(python3 tools/test_binary.py mpi_parity)
           # one gate invocation: run under mpirun, retry up to 3 times when
           # the prte teardown race swallows the harness output. mpirun's own
           # exit code is launcher noise (one rank's finalize races the other).
@@ -405,7 +405,7 @@ jobs:
       - name: MPI distributed restart gate (np=1 + np=2 + np=3)
         shell: bash
         run: |
-          bin=$(ls -t target/debug/deps/mpi_restart-* | grep -v '\.d$' | head -1)
+          bin=$(python3 tools/test_binary.py mpi_restart)
           export NUFOUR_MPI_RESTART_DIR="$RUNNER_TEMP/nufor_mpi_restart_gate"
           mkdir -p "$NUFOUR_MPI_RESTART_DIR"
           for test in mpi_split_restart_reproduces_continuous mpi_split_restart_2t_reproduces_continuous mpi_split_restart_park5_reproduces_continuous; do

@@ -39,12 +39,11 @@ fi
 echo "== planar thread parity (1..8 threads) =="
 # every production planar lane must reproduce the single-thread answer bit
 # for bit at 1, 2, 4, and 8 threads.
-par_bin=$(ls -t target/debug/deps/parallel_planar-* 2>/dev/null | grep -v '\.d$' | head -1)
+par_bin=$(python3 tools/test_binary.py parallel_planar 2>/dev/null || true)
 if [ -z "$par_bin" ]; then
-  cargo build --tests >/dev/null 2>&1
-  par_bin=$(ls -t target/debug/deps/parallel_planar-* 2>/dev/null | grep -v '\.d$' | head -1)
-fi
-if [ -n "$par_bin" ]; then
+  echo "FAIL: no parallel_planar test binary"
+  fails=$((fails+1))
+else
   for gate in model_euler_march_is_bit_identical_at_every_thread_count \
               model_viscous_march_is_bit_identical_at_every_thread_count \
               model_sa_march_is_bit_identical_at_every_thread_count \
@@ -65,12 +64,11 @@ echo "== mpi parity (one gate per process) =="
 # the sa gate then lands on the east domain edge with a drift of 4.8e-5
 # instead of its own 8.2e-14. one gate per process keeps every gate's
 # communicator state its own.
-mpi_bin=$(ls -t target/debug/deps/mpi_parity-* 2>/dev/null | grep -v '\.d$' | head -1)
+mpi_bin=$(python3 tools/test_binary.py mpi_parity 2>/dev/null || true)
 if [ -z "$mpi_bin" ]; then
-  cargo build --tests >/dev/null 2>&1
-  mpi_bin=$(ls -t target/debug/deps/mpi_parity-* 2>/dev/null | grep -v '\.d$' | head -1)
-fi
-if [ -n "$mpi_bin" ]; then
+  echo "FAIL: no mpi_parity test binary"
+  fails=$((fails+1))
+else
   export LD_LIBRARY_PATH=/usr/lib64/openmpi/lib:${LD_LIBRARY_PATH:-}
   export PATH=/usr/lib64/openmpi/bin:$PATH
   # the gates run under mpirun at more than one rank count. a bare run has

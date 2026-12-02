@@ -14,6 +14,28 @@ pub struct ConservedState3d {
     pub e: Vec<f64>,
 }
 
+/// the largest absolute change in the conserved variables between two
+/// 3d states.
+///
+/// this is the 3d counterpart of the 1d solver's residual, and it
+/// matches the 2d one: the change the step made to the conserved
+/// field, per field, in absolute units.
+pub fn state_change3d(before: &ConservedState3d, after: &ConservedState3d) -> f64 {
+    if before.rho.len() != after.rho.len() {
+        return f64::INFINITY;
+    }
+    let mut worst = 0.0f64;
+    for k in 0..before.rho.len() {
+        worst = worst
+            .max((after.rho[k] - before.rho[k]).abs())
+            .max((after.mx[k] - before.mx[k]).abs())
+            .max((after.my[k] - before.my[k]).abs())
+            .max((after.mz[k] - before.mz[k]).abs())
+            .max((after.e[k] - before.e[k]).abs());
+    }
+    worst
+}
+
 /// primitive -> conserved (mx, my, mz, e), rejecting non-positive density.
 pub fn prim_to_cons3d(
     rho: &[f64],

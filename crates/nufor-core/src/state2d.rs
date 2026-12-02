@@ -72,6 +72,34 @@ pub fn cons_to_prim2d(rho: &[f64], mx: &[f64], my: &[f64], e: &[f64]) -> Result<
     Ok((u, v, et))
 }
 
+/// the largest absolute change in the conserved variables between two
+/// 2d states.
+///
+/// this is the 2d counterpart of the 1d solver's residual: the 1d march
+/// reports the max absolute change its step made to any cell's density,
+/// momentum or energy, and a case declares convergence by setting a
+/// target below that number. the 2d lanes need the same number, and
+/// they need it measured across the whole step rather than inside one
+/// stage, so the caller keeps the pre-step state and compares the two.
+///
+/// the change is taken per field in absolute units, matching the 1d
+/// convention: a caller that wants a scaled measure compares against a
+/// per-field scale of its own.
+pub fn state_change2d(before: &ConservedState2d, after: &ConservedState2d) -> f64 {
+    if before.rho.len() != after.rho.len() {
+        return f64::INFINITY;
+    }
+    let mut worst = 0.0f64;
+    for k in 0..before.rho.len() {
+        worst = worst
+            .max((after.rho[k] - before.rho[k]).abs())
+            .max((after.mx[k] - before.mx[k]).abs())
+            .max((after.my[k] - before.my[k]).abs())
+            .max((after.e[k] - before.e[k]).abs());
+    }
+    worst
+}
+
 /// a physical-validity report over a 2d conserved state.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysicalCheck2d {
