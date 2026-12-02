@@ -273,41 +273,23 @@ contains
     call reseed_edge_ghosts(m1, nx_l, ny_)
     call reseed_edge_ghosts(my1, nx_l, ny_)
     call reseed_edge_ghosts(e1, nx_l, ny_)
-    ! a masked body keeps the single-stage pack: the stage-2
-    ! reconstruction next to reference-state solid cells amplifies
-    ! through the y sweep and corrupts the wall band. porting the
-    ! staging needs its own body gate.
-    if (body_scheme) then
-      r2 = r1
-      m2 = m1
-      my2_ = my1
-      e2_ = e1
-      dt2 = 0.0_RP
-    else
-      call euler2d_step_rk2(r1, m1, my1, e1, nx_l, ny_, &
-                            dx, dy, gamma, cfl, dt_cap, g_decomp, &
-                            bc_w, bc_e, bc_s, bc_n, bc_vals, sl, &
-                            r2, m2, my2_, e2_, dt2, 1)
-    end if
-    if (body_scheme) then
-      do j = 1, ny_
-        do i = 1, nx_l
-          rho2((j-1)*nx_l + i) = r1(i+2,j)
-          mx2((j-1)*nx_l + i) = m1(i+2,j)
-          my2((j-1)*nx_l + i) = my1(i+2,j)
-          e2((j-1)*nx_l + i) = e1(i+2,j)
-        end do
+    ! a masked body runs the same two-stage pack as the body-free case.
+    ! the earlier single-stage shortcut was a workaround for a stage-2
+    ! reconstruction that amplified next to reference-state solid cells;
+    ! the cli fills the body with the freestream now, so the solid cell
+    ! holds the flow state and the stage-2 stencil no longer amplifies.
+    call euler2d_step_rk2(r1, m1, my1, e1, nx_l, ny_, &
+                          dx, dy, gamma, cfl, dt_cap, g_decomp, &
+                          bc_w, bc_e, bc_s, bc_n, bc_vals, sl, &
+                          r2, m2, my2_, e2_, dt2, 1)
+    do j = 1, ny_
+      do i = 1, nx_l
+        rho2((j-1)*nx_l + i) = 0.5_RP * rin(i+2,j) + 0.5_RP * r2(i+2,j)
+        mx2((j-1)*nx_l + i) = 0.5_RP * min_(i+2,j) + 0.5_RP * m2(i+2,j)
+        my2((j-1)*nx_l + i) = 0.5_RP * myin(i+2,j) + 0.5_RP * my2_(i+2,j)
+        e2((j-1)*nx_l + i) = 0.5_RP * ein(i+2,j) + 0.5_RP * e2_(i+2,j)
       end do
-    else
-      do j = 1, ny_
-        do i = 1, nx_l
-          rho2((j-1)*nx_l + i) = 0.5_RP * rin(i+2,j) + 0.5_RP * r2(i+2,j)
-          mx2((j-1)*nx_l + i) = 0.5_RP * min_(i+2,j) + 0.5_RP * m2(i+2,j)
-          my2((j-1)*nx_l + i) = 0.5_RP * myin(i+2,j) + 0.5_RP * my2_(i+2,j)
-          e2((j-1)*nx_l + i) = 0.5_RP * ein(i+2,j) + 0.5_RP * e2_(i+2,j)
-        end do
-      end do
-    end if
+    end do
     dt_out = dt1
     ierr = 0
   end subroutine

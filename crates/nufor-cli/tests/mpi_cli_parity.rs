@@ -633,3 +633,124 @@ fn perfect_gas_body_mask_is_rank_invariant() {
         "no cell moved: the body case did not march"
     );
 }
+
+/// the equilibrium-air case file for the given layout. the closure reads
+/// the scalar inert reference as a cold dense slug, so the solid fill has
+/// to carry the freestream instead: the eqair lane fills the body with
+/// the case's own (rho, p), and a lane that filled it with the inert
+/// reference would put a rho=1 slug in the middle of a rho=0.01 flow.
+fn eqair_case(spec: CaseSpec) -> String {
+    let CaseSpec {
+        left,
+        right,
+        bottom,
+        top,
+        inflow_state,
+        body,
+        restart_out,
+        mu,
+    } = spec;
+    let mut s = String::new();
+    s.push_str("schema_version = 1\n\n");
+    s.push_str("[metadata]\nname = \"eq-mpi-cli\"\n\n");
+    s.push_str(
+        "[physics]\nequations = \"euler_2d\"\ngamma = 1.4\ngas_constant = 287.05\neos = \"eqair\"\n",
+    );
+    if let Some(m) = mu {
+        s.push_str(&format!(
+            "mu = {m:e}\npr = 0.72\nwall_temperature = 300.0\n"
+        ));
+    }
+    s.push('\n');
+    s.push_str(
+        "[mesh]\nnx = 64\nny = 48\nx0 = -1.0\nx1 = 7.0\ny0 = -3.5\ny1 = 3.5\nsource = \"uniform\"\n\n",
+    );
+    s.push_str(
+        "[initial_condition]\ntype = \"uniform\"\nrho = 0.01\nu = 6691.0\nv = 0.0\np = 685.0\n\n",
+    );
+    s.push_str(&format!(
+        "[boundaries]\nleft = \"{left}\"\nright = \"{right}\"\nbottom = \"{bottom}\"\ntop = \"{top}\"\n\n"
+    ));
+    if let Some(inf) = inflow_state {
+        s.push_str(inf);
+        s.push('\n');
+    }
+    s.push_str("[numerics]\nflux = \"hllc\"\nreconstruction = \"muscl\"\ncfl = 0.4\n\n");
+    s.push_str(&format!(
+        "[time]\nfinal_time = 0.002\nmax_steps = 40\nrestart_out = \"{restart_out}\"\n\n"
+    ));
+    s.push_str("[output]\ninterval_steps = 1000\nformats = [\"vtk\"]\nfields = [\"rho\", \"u\", \"v\", \"p\", \"t\"]\n\n");
+    if let Some(b) = body {
+        s.push_str(b);
+        s.push('\n');
+    }
+    s
+}
+
+/// the equilibrium-air body lane under mpirun has to reproduce the
+/// serial rust march. the two fill the body's solid cells differently,
+/// and only one of them is right: the eqair closure reads the scalar
+/// inert reference (rho 1, p 1) as a cold dense slug, so a solid cell
+/// holding that reference is a rho=1 blob sitting in a rho=0.01 flow,
+/// and the band stencil reads it. the serial lane fills the solid with
+/// the freestream; the mpi lane has to do the same.
+#[test]
+fn eqair_body_cli_matches_serial_and_is_rank_invariant() {
+    let case = eqair_case(CaseSpec {
+        left: "supersonic_inflow",
+        right: "supersonic_outflow",
+        bottom: "supersonic_inflow",
+        top: "supersonic_outflow",
+        inflow_state: Some(
+            "[boundaries.inflow_state]\nrho = 0.01\nu = 6691.0\nv = 0.0\np = 685.0\n",
+        ),
+        body: Some(SPHERE_BODY),
+        restart_out: "restart.nuf2",
+        mu: None,
+    });
+    let (dir, mpi_bytes) = rank_restarts("eq_body", &case);
+
+    for np in 2..=4usize {
+        assert_eq!(
+            mpi_bytes[0],
+            mpi_bytes[np - 1],
+            "np=1 and np={np} restart bytes differ: the eqair body did not survive the rank split"
+        );
+    }
+
+    let serial = serial_restart(&dir, &case);
+    let mpi = restart_planes(&mpi_bytes[0]).expect("mpi restart layout");
+    let worst = worst_field_rel(&serial, &mpi);
+    assert!(
+        worst < 1.0e-6,
+        "the eqair body case drifted from the serial rust march: worst relative difference {worst:e}"
+    );
+
+    // the solid cells carry the freestream, not the inert reference. a
+    // rho=1 slug in the body is the defect this gate exists to catch, so
+    // assert the fill directly instead of trusting the aggregate.
+    let dx = 8.0 / NX as f64;
+    let dy = 7.0 / NY as f64;
+    let mut solid_count = 0usize;
+    let mut wrong_fill = 0usize;
+    for j in 0..NY {
+        for i in 0..NX {
+            let x = -1.0 + (i as f64 + 0.5) * dx;
+            let y = -3.5 + (j as f64 + 0.5) * dy;
+            if ((x - 0.4).powi(2) + (y - 0.5).powi(2)).sqrt() <= 0.15 {
+                solid_count += 1;
+                if (mpi[0][j * NX + i] - 0.01).abs() > 1.0e-9 {
+                    wrong_fill += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        solid_count > 0,
+        "the body mask was empty: the sphere did not land on the grid"
+    );
+    assert_eq!(
+        wrong_fill, 0,
+        "{wrong_fill} of {solid_count} solid cells hold the inert reference instead of the freestream"
+    );
+}

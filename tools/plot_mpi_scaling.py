@@ -29,17 +29,26 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("json")
     parser.add_argument("--out", default="docs/numerics/parallel")
+    parser.add_argument(
+        "--lane",
+        default="euler",
+        help="which lane to plot: euler or viscous (the multi-lane json holds both)",
+    )
     args = parser.parse_args()
 
     with open(args.json) as handle:
         payload = json.load(handle)
-    rows = payload["rows"]
+    if "lanes" in payload:
+        lane = payload["lanes"][args.lane]
+        rows = lane["rows"]
+    else:
+        rows = payload["rows"]
     ranks = [r["ranks"] for r in rows]
     best = [r["best_s"] for r in rows]
     speedup = [r["speedup"] for r in rows]
 
     os.makedirs(args.out, exist_ok=True)
-    if payload.get("lane") == "viscous":
+    if args.lane == "viscous":
         fig, ax = plt.subplots(figsize=(5.2, 3.4), dpi=150)
         ax.bar([str(r) for r in ranks], best, color="#4878cf", width=0.6)
         for idx, (tick, val) in enumerate(zip(ax.patches, best)):

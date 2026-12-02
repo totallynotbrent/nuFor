@@ -9,8 +9,8 @@
 //! `tools/regression.sh` runs them one per process.
 use nufor_core::ffi_mpi::{march_euler2d_mpi, march_pg2t2d_mpi, march_viscous2d_mpi};
 use nufor_core::{
-    advance2d_model, advance2d_model_rk2, advance2d_model_visc_rk2, grid2d, prim_to_cons2d, Bc2d,
-    Boundaries2d, ConservedState2d, ThermoModel,
+    advance2d_model_rk2, advance2d_model_visc_rk2, grid2d, prim_to_cons2d, Bc2d, Boundaries2d,
+    ConservedState2d, ThermoModel,
 };
 
 mod common;
@@ -484,7 +484,11 @@ fn capsule_body_state(
         my,
         e,
     };
-    nufor_core::apply_solid_fn(&mut st, g, dist, normal, 1.4);
+    // the eqair closure reads the scalar inert reference as a cold dense
+    // slug, so the solid carries the freestream instead: a rho=1 blob
+    // inside a rho=0.01 flow is not a wall, it is an obstacle the band
+    // stencil reads. the cli serial lane fills the solid the same way.
+    nufor_core::apply_solid_ref(&mut st, g, dist, normal, 1.4, Some((0.01, 685.0)), false);
     st
 }
 
@@ -544,11 +548,16 @@ fn mpi_np1_matches_rust_capsule_inner() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(6);
     // serial reference: same chunking convention as the cli mpi path
-    // (one step, then the band projection between steps)
+    // (one step, then the band projection between steps). the oracle runs
+    // the same heun pair the cli's serial lane runs, and the solid fill
+    // carries the freestream, because that is the pair the fortran kernel
+    // has to match: the eqair closure reads the scalar inert reference as
+    // a cold dense slug, so a solid cell holding that reference is a
+    // rho=1 blob inside a rho=0.01 flow.
     let mut st_ref = capsule_body_state(&g, &dist, &normal);
     let mut dt_ref_last = 0.0;
     for _ in 0..nsteps {
-        let (dt, _) = advance2d_model(
+        let (dt, _) = advance2d_model_rk2(
             &mut st_ref,
             &g,
             ThermoModel::EqAir { r_gas: 287.0 },
@@ -559,7 +568,15 @@ fn mpi_np1_matches_rust_capsule_inner() {
             Some(&dist),
         )
         .unwrap();
-        nufor_core::apply_solid_fn(&mut st_ref, &g, &dist, &normal, 1.4);
+        nufor_core::apply_solid_ref(
+            &mut st_ref,
+            &g,
+            &dist,
+            &normal,
+            1.4,
+            Some((0.01, 685.0)),
+            false,
+        );
         dt_ref_last = dt;
     }
     println!("rust capsule dt last: {dt_ref_last:.6e}");
@@ -583,7 +600,7 @@ fn mpi_np1_matches_rust_capsule_inner() {
             st = s;
         }
         let _ = nufor_core::ffi_mpi::mpi_bcast_state(&mut st);
-        nufor_core::apply_solid_fn(&mut st, &g, &dist, &normal, 1.4);
+        nufor_core::apply_solid_ref(&mut st, &g, &dist, &normal, 1.4, Some((0.01, 685.0)), false);
         dt_last = r.dt_last;
         println!("capsule chunk {k}: dt={:.6e}", r.dt_last);
     }

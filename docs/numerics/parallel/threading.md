@@ -45,61 +45,63 @@ Euler:
 
 | threads | time | speedup |
 |--------:|------|--------:|
-| 1 | 7.85 s | 1.00 |
-| 2 | 6.57 s | 1.19 |
-| 3 | 5.01 s | 1.57 |
-| 4 | 4.65 s | 1.69 |
-| 5 | 4.88 s | 1.61 |
-| 6 | 4.71 s | 1.67 |
-| 7 | 4.47 s | 1.76 |
-| 8 | 4.48 s | 1.75 |
+| 1 | 7.92 s | 1.00 |
+| 2 | 5.95 s | 1.33 |
+| 3 | 5.85 s | 1.35 |
+| 4 | 5.57 s | 1.42 |
+| 5 | 5.10 s | 1.55 |
+| 6 | 4.95 s | 1.60 |
+| 7 | 4.77 s | 1.66 |
+| 8 | 5.20 s | 1.52 |
 
 Laminar viscous:
 
 | threads | time | speedup |
 |--------:|------|--------:|
-| 1 | 10.47 s | 1.00 |
-| 2 | 11.08 s | 0.94 |
-| 3 | 7.54 s | 1.39 |
-| 4 | 7.03 s | 1.49 |
-| 5 | 8.08 s | 1.29 |
-| 6 | 8.74 s | 1.20 |
-| 7 | 7.08 s | 1.48 |
-| 8 | 7.45 s | 1.40 |
+| 1 | 10.75 s | 1.00 |
+| 2 | 8.41 s | 1.28 |
+| 3 | 7.54 s | 1.43 |
+| 4 | 7.49 s | 1.44 |
+| 5 | 7.01 s | 1.53 |
+| 6 | 6.69 s | 1.61 |
+| 7 | 6.74 s | 1.60 |
+| 8 | 7.27 s | 1.48 |
 
 SA coupled:
 
 | threads | time | speedup |
 |--------:|------|--------:|
-| 1 | 37.00 s | 1.00 |
-| 2 | 32.23 s | 1.15 |
-| 3 | 31.44 s | 1.18 |
-| 4 | 29.46 s | 1.26 |
-| 5 | 28.60 s | 1.29 |
-| 6 | 28.33 s | 1.31 |
-| 7 | 28.10 s | 1.32 |
-| 8 | 28.31 s | 1.31 |
+| 1 | 32.24 s | 1.00 |
+| 2 | 29.15 s | 1.11 |
+| 3 | 27.74 s | 1.16 |
+| 4 | 27.17 s | 1.19 |
+| 5 | 28.97 s | 1.11 |
+| 6 | 28.70 s | 1.12 |
+| 7 | 28.82 s | 1.12 |
+| 8 | 29.24 s | 1.10 |
 
 Body-masked Euler:
 
 | threads | time | speedup |
 |--------:|------|--------:|
-| 1 | 8.49 s | 1.00 |
-| 2 | 7.67 s | 1.11 |
-| 3 | 7.14 s | 1.19 |
-| 4 | 4.59 s | 1.85 |
-| 5 | 4.43 s | 1.91 |
-| 6 | 4.26 s | 1.99 |
-| 7 | 4.44 s | 1.91 |
-| 8 | 4.35 s | 1.95 |
+| 1 | 9.63 s | 1.00 |
+| 2 | 6.73 s | 1.43 |
+| 3 | 6.49 s | 1.49 |
+| 4 | 6.10 s | 1.58 |
+| 5 | 5.80 s | 1.66 |
+| 6 | 5.69 s | 1.69 |
+| 7 | 5.45 s | 1.77 |
+| 8 | 5.32 s | 1.81 |
 
-Two threads are slower than one in the viscous lane. The work per step is
-small enough that the thread spawn and join cost more than the split saves.
-The plateau sits near four threads, which is where the machine's physical
-cores run out.
+The gains flatten out around four to six threads, which is where the
+machine's physical cores run out. The body-masked lane keeps climbing to
+eight because the wall-flux pass has the most work to hand out. The SA lane
+gains the least because most of its time is the closure work between the
+transport steps, and that part is not sharded.
 
-The SA lane gains the least because most of its time is the closure work
-between the transport steps, and that part is not sharded.
+These timings are noisy at the thread counts where the machine is already
+saturated: run them on an otherwise idle box, and take the best of three.
+The committed table was measured that way on 2026-12-01.
 
 Reproduce the table with:
 

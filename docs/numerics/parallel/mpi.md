@@ -45,30 +45,34 @@ viscous add keeps the next stage's neighbors current at slab seams.
 
 ![viscous lane timing on the station-shaped eqair case](mpi-viscous-timing.png)
 
-The viscous lane scales better than the inviscid one because the two-stage
-Heun step doubles the arithmetic per cell. On the same machine and the same
-station-shaped case at 320x176, 119 steps at every rank count:
+The viscous lane scales about as well as the inviscid one because the
+two-stage Heun step doubles the arithmetic per cell. On the same machine and
+the same station-shaped case at 320x176, 473 steps at every rank count:
 
 | ranks | march wall | speedup |
 |------:|-----------:|--------:|
-| np=1 | 37.8 s | 1.00 |
-| np=2 | 22.2 s | 1.70 |
-| np=4 | 15.6 s | 2.41 |
-| np=8 | 26.7 s | 1.41 |
+| np=1 | 40.4 s | 1.00 |
+| np=2 | 24.0 s | 1.68 |
+| np=4 | 20.0 s | 2.02 |
+| np=8 | 29.8 s | 1.35 |
 
-Four ranks reach 2.41x on four physical cores, and the eighth rank lands
+Four ranks reach 2.02x on four physical cores, and the eighth rank lands
 back on hyperthread siblings that share the same cores. Both tables come
-from `tools/bench_mpi.py`, the viscous one with `--viscous`.
+from `tools/bench_mpi.py`, the viscous one with `--lanes viscous`.
 
 On the body-free class the Euler and viscous lanes both sit at roundoff
 against the serial Rust marches at np=1 and np=2 (the gates below): the two
 Euler gates are exact-zero, and the viscous gate's worst relative difference
-is 4.6e-8. Each bridge runs the full two-stage Heun in one call. Masked body
-cases keep a single-stage Euler pack: a naive second stage diverges at
-wall-band cells because the stage-2 reconstruction next to reference-state
-solid cells amplifies through the y sweep, and porting the staging needs its
-own body-case gate before it lands. The capsule gate pins the single-stage
-kernel exactly in the meantime.
+is 4.6e-8. Each bridge runs the full two-stage Heun in one call. The masked
+body cases run the same two-stage pack now. The stage-2 divergence that used
+to block them was not a property of the staging: it was the solid fill. The
+equilibrium-air closure reads the scalar inert reference (rho 1, p 1) as a
+cold dense slug, so a solid cell holding that reference was a rho=1 blob
+inside a rho=0.01 flow, and the stage-2 reconstruction amplified it through
+the y sweep. The serial lane already filled the solid with the freestream
+for this reason; the MPI lane did not, so the two lanes disagreed on what
+the wall is. With both lanes filling the freestream the stage-2 pack matches
+the serial march to 3.9e-14, at every rank count.
 
 The viscous gate used to fail at 1.2e-5, well outside its 1e-6 bound, and it
 failed the same way at every rank count. That ruled out the seam and pointed
@@ -677,8 +681,24 @@ measurement:
 
 ```bash
 python3 tools/bench_mpi.py --repeats 3 --ranks 1 2 4 8 --json mpi-scale.json
-/usr/bin/python3 tools/plot_mpi_scaling.py mpi-scale.json --out docs/numerics/parallel
+/usr/bin/python3 tools/plot_mpi_scaling.py mpi-scale.json --lane euler --out docs/numerics/parallel
 ```
+
+The json holds one entry per lane, so the sweep can cover more than one in
+a single run:
+
+```bash
+python3 tools/bench_mpi.py --lanes euler,viscous,sa --repeats 3 --ranks 1 2 4 8 --json mpi-scale.json
+```
+
+The coupled SA lane scales the same way as the other two:
+
+| ranks | march wall | speedup |
+|------:|-----------:|--------:|
+| np=1 | 140.0 s | 1.00 |
+| np=2 | 80.3 s | 1.74 |
+| np=4 | 69.4 s | 2.02 |
+| np=8 | 89.8 s | 1.56 |
 
 Every rank count marches the same 473 steps, including np=1, which runs
 under `mpirun` so all rows take the same Fortran path rather than mixing
@@ -688,10 +708,10 @@ reports writing do not dilute it.
 
 | ranks | march wall | speedup |
 |------:|-----------:|--------:|
-| np=1 | 28.3 s | 1.00 |
-| np=2 | 15.0 s | 1.88 |
-| np=4 | 11.3 s | 2.51 |
-| np=8 | 20.1 s | 1.41 |
+| np=1 | 28.5 s | 1.00 |
+| np=2 | 16.9 s | 1.69 |
+| np=4 | 15.1 s | 1.89 |
+| np=8 | 23.7 s | 1.20 |
 
 ![MPI strong scaling on the station case](mpi-scaling.png)
 
@@ -703,8 +723,8 @@ The same memory bandwidth bound shows up in the
 the cure is the same there: wider slabs or a bigger grid before more
 ranks pay off.
 
-The serial Rust march on the same case took 30.2 s for the same 473
-steps, so taking the MPI path at np=1 costs nothing and leaves the door
+The serial Rust march on the same case took 32.4 s for the same 473
+steps, so taking the MPI path at np=1 is slightly faster and leaves the door
 open for ranks later.
 
 ## Using it

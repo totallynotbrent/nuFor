@@ -2961,7 +2961,25 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
                 }
             }
             if let Some((dist, normal)) = &body {
-                apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
+                // the solid fill has to match the serial lane's: the eqair
+                // closure reads the scalar inert reference as a cold dense
+                // slug, so a solid cell holding that reference is a rho=1
+                // blob inside a rho=0.01 flow and the band stencil reads
+                // it. the serial lane fills the solid with the freestream
+                // for the same reason.
+                if let Some((rho_fs, p_fs, _u_fs)) = fs_ref {
+                    apply_solid_ref(
+                        &mut st,
+                        &g,
+                        dist.as_ref(),
+                        normal.as_ref(),
+                        gamma,
+                        Some((rho_fs, p_fs)),
+                        visc_no_slip,
+                    );
+                } else {
+                    apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
+                }
             }
             // refresh every rank's full state from rank 0 so the next chunk
             // carves identical slabs (and band projection lands everywhere)
