@@ -87,8 +87,12 @@ fn main() {
         } else {
             "generic"
         };
-        for species in 0..gri30_mechanism::species_count() {
-            let density = mixture.densities[species];
+        for (species, &density) in mixture
+            .densities
+            .iter()
+            .enumerate()
+            .take(gri30_mechanism::species_count())
+        {
             let efficiency = gri30_mechanism::efficiency(reaction, species);
             if density == 0.0 && efficiency == 0.0 {
                 continue;

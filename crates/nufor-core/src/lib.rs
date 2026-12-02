@@ -34,6 +34,7 @@ pub mod combustion_viscous;
 pub mod combustion_viscous_axi;
 pub mod conjugate_wall;
 pub mod continuum_probe;
+pub mod convergence;
 pub mod curvilinear;
 mod cutcell;
 pub mod cutcell_axi_geom;
@@ -119,8 +120,8 @@ pub mod wide_combustion;
 pub use axi::{
     advance2d_axi, advance2d_axi_lts, advance2d_axi_rk2, advance2d_model, advance2d_model_rk2,
     advance2d_model_visc_lts, advance2d_model_visc_rk2, advance2d_sa_model_rk2, face_flow_area,
-    injector_mass_flow, internal_energy_floor, model_local_dts, reservoir_real_gas,
-    reservoir_real_gas_at,
+    injector_mass_flow, internal_energy_floor, model_local_dts, reservoir_eqair_at,
+    reservoir_real_gas, reservoir_real_gas_at,
 };
 pub use blasius::{BlasiusProfile, BlasiusTable, CF_CONST};
 pub use body::{
@@ -177,9 +178,10 @@ pub use solver_u::{advance_ugrid, advance_ugrid_recon};
 pub use spherecone::{SphereCone, SphereConeSdf};
 pub use state::{cons_to_prim, prim_to_cons};
 pub use state2d::{
-    check_physical2d, cons_to_prim2d, prim_to_cons2d, ConservedState2d, PhysicalCheck2d,
+    check_physical2d, cons_to_prim2d, prim_to_cons2d, state_change2d, ConservedState2d,
+    PhysicalCheck2d,
 };
-pub use state3d::{cons_to_prim3d, prim_to_cons3d, ConservedState3d};
+pub use state3d::{cons_to_prim3d, prim_to_cons3d, state_change3d, ConservedState3d};
 pub use thermo::{
     model_from_config, pressure as thermo_pressure, sound_speed as thermo_sound,
     temperature as thermo_temperature, ThermoModel,

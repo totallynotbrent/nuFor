@@ -4,6 +4,18 @@
 
 ### Added
 
+- the reservoir boundary now survives the mpi march in both two-temperature
+  lanes. `march_2t2d_mpi` and `march_pg2t2d_mpi` used to map
+  `ReservoirInflow` to boundary code 0, so a case run under `mpirun` lost
+  its inflow without any error: the march completed and the boundary was
+  simply gone. The fortran ghosts underneath both lanes already handled the
+  boundary, so the fix was in the rust mapping. The two new gates
+  (`mpi_2t_reservoir_matches_rust` and `mpi_pg2t_reservoir_matches_rust`)
+  hold it against the serial oracle at np=1..4 in ci and np=1..5 in the
+  collected artefact. Worst relative difference is 4.439e-16 on the
+  equilibrium-air lane and 3.579e-16 on the perfect-gas lane, and the west
+  edge density moves by 39 and 73 percent over the march, so the gate is
+  exercising the inflow rather than a boundary that does nothing.
 - the mpi perfect-gas two-temperature march: `physics.eos = "park2t"` cases
   under `mpirun` now run the perfect-gas euler march and the landau-teller
   substep in the fortran core (`fortran/api/nuforpg2d.f90`,

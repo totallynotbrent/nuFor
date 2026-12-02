@@ -15,7 +15,7 @@ module nuforsolver2d
   use nuforfaces, only: MAXN, face_l, face_r, face_e_l, face_e_r, face_a_l, face_a_r, face_p_l, face_p_r, slope_y
   use nufoeqair, only: cea_pt_at, tgas1_pressure_at, tgas1_sound_at
   use nuforriemann, only: hllc_face_x
-  use nuforfluxes, only: x_row_fluxes
+  use nuforfluxes, only: x_row_fluxes, eqair_res_ghost
   implicit none
   integer, parameter :: DP = real64
 
@@ -43,6 +43,8 @@ contains
     real(DP) :: smax, s_local, dt, ge_ff
     real(DP) :: fm, fmx2, fmy2, fe, dm, dp_
     real(DP) :: pad_y(MAXN)
+    real(DP) :: res_rho_s, res_u_s, res_c_s, res_rho_n, res_u_n, res_c_n
+    logical :: res_s, res_n
     integer :: i, j, f, var, ierr, nzf
 
     allocate(u(nx_l+4, ny_), v(nx_l+4, ny_), p(nx_l+4, ny_), a(nx_l+4, ny_))
@@ -75,6 +77,19 @@ contains
 
     ! ---- y sweep per column (y undecomposed in v1) ----
     do i = 3, nx_l+2
+      ! the reservoir ghosts for this column: the south ghost expands from
+      ! the south edge cell's own closure value, the north ghost from the
+      ! north edge cell's. rebuilt on every stage, so they track the march.
+      res_s = (bc_s == 5)
+      res_n = (bc_n == 5)
+      if (res_s) then
+        call eqair_res_ghost(rho_in(i,1), ein(i,1), p(i,1), bc_vals(1,3), &
+                             res_rho_s, res_u_s, res_c_s)
+      end if
+      if (res_n) then
+        call eqair_res_ghost(rho_in(i,ny_), ein(i,ny_), p(i,ny_), bc_vals(1,4), &
+                             res_rho_n, res_u_n, res_c_n)
+      end if
       do var = 1, 5
         do j = 1, ny_
           select case (var)
@@ -97,6 +112,21 @@ contains
           else
             pad_y(1) = bc_vals(var,3)
           end if
+        case (5)   ! reservoir inflow: the expanded reservoir state
+          ! the y sweep's normal velocity is v (var 3), so the expansion
+          ! speed belongs there and the tangential u (var 2) is zero,
+          ! matching the rust column sweep.
+          if (var == 1) then
+            pad_y(1) = res_rho_s
+          else if (var == 2) then
+            pad_y(1) = 0.0_DP
+          else if (var == 3) then
+            pad_y(1) = res_u_s
+          else if (var == 4) then
+            pad_y(1) = p(i,1)
+          else
+            pad_y(1) = res_c_s
+          end if
         case (3)   ! slip wall: reflect the y-normal velocity v
           if (var == 3) then
             pad_y(1) = -pad_y(2)
@@ -118,6 +148,18 @@ contains
             pad_y(ny_+2) = bc_vals(5,4)
           else
             pad_y(ny_+2) = bc_vals(var,4)
+          end if
+        case (5)
+          if (var == 1) then
+            pad_y(ny_+2) = res_rho_n
+          else if (var == 2) then
+            pad_y(ny_+2) = 0.0_DP
+          else if (var == 3) then
+            pad_y(ny_+2) = res_u_n
+          else if (var == 4) then
+            pad_y(ny_+2) = p(i,ny_)
+          else
+            pad_y(ny_+2) = res_c_n
           end if
         case (3)
           if (var == 3) then

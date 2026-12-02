@@ -119,9 +119,9 @@ silently change a run.
 | `numerics.reconstruction` | string | yes | `first_order` \| `muscl` | Spatial reconstruction. Every lane honors it, including the cut-cell walls, which take the first-order update when the case asks for it. |
 | `numerics.cfl` | float | yes | in (0, 1] | CFL number for the explicit time step. |
 | `numerics.local_time_stepping` | bool | no (default false) | | Experimental steady-state acceleration, not time-accurate. The inviscid stage advances each cell at its own bound in residual form; the viscous stage holds the field at the minimum increment. Intermediate states are not conservative and on impulsive blunt-body starts the march can still fail, so the default global-dt path remains the validated one. |
-| `time.final_time` | float | no (default 0) | >= 0 | Stop time. |
+| `time.final_time` | float | no (default 0) | >= 0 | Stop time. Zero means the case set no stop time. |
 | `time.max_steps` | int | no (default 0) | >= 0 | Hard cap on iterations. |
-| `time.residual_target` | float | no | > 0 | Early stop when the residual drops below this. |
+| `time.residual_target` | float | no | > 0 | Early stop when the residual drops below this. The residual is the largest absolute change the step made to the conserved field. Every lane honours it: 1D, 2D, axisymmetric, curvilinear, 3D, and the MPI 2D path. |
 | `time.restart_in` | string | no | | Seed the 2D run from this restart file instead of the initial condition; the file's mesh must match the case grid, and the run resumes at the file's time. |
 | `time.restart_out` | string | no | | Write a restart file to this path when the run ends (serial and MPI paths). |
 | `body` | table | no | | Optional immersed body; the shape set (`sphere_cone`, `sphere`, `polygon`) and keys live in [[formats/case-body|the body section]]. |
@@ -199,6 +199,33 @@ max_steps = 100000
 interval_steps = 500
 formats = ["vtk"]
 fields = ["rho", "u", "p"]
+```
+
+## Termination semantics
+
+Three criteria can end a run, and a case may set any combination of them:
+
+- `final_time` ends the run when the simulated time reaches it. The
+  default of zero means the case set no stop time.
+- `max_steps` ends the run when the step budget runs out.
+- `residual_target` ends the run early, once the residual drops to or
+  below it. The residual is the largest absolute change the step made to
+  the conserved field, per field.
+
+The stop time and the step cap are hard limits. The residual target is an
+additional early stop: it never extends a run past `final_time`. A case
+that sets only `max_steps` and `residual_target` runs until one of them
+fires.
+
+Every lane honours all three: 1D, 2D, axisymmetric, curvilinear, 3D, and
+the MPI 2D path. A run that carries a residual target reports the final
+residual and whether it met the target:
+
+```
+steps: 1948
+time: 22.2791
+final residual: 4.778e-03
+converged: true
 ```
 
 ## What is not stored here

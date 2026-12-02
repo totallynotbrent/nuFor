@@ -406,10 +406,16 @@ pub fn sound_speed_from_energy(rho: &[f64], e: &[f64]) -> Result<Vec<f64>, Error
     Ok(a)
 }
 
-/// internal energy per mass from (rho, pressure): inverts the fits by
-/// bisection on Z (pressure is monotone in e at fixed rho over the
-/// fits' window). used by case initialization, which stores (rho, u, p)
-/// and needs e for the conserved state.
+/// internal energy per mass from (rho, pressure). used by case
+/// initialization, which stores (rho, u, p) and needs e for the conserved
+/// state.
+///
+/// the fits are only piecewise monotone: below each region's first Z break
+/// the cold branch is exactly linear (p = (gamm_cold - 1) * e * rho), and
+/// past the last break the polynomial folds over, so a single wide
+/// bisection bracket either misses a cold root below its floor or converges
+/// onto the folded branch. bracket on the rising branch first, then run the
+/// same bisection inside that window.
 pub fn energy_from_pressure(rho: &[f64], p: &[f64]) -> Result<Vec<f64>, Error> {
     let n = rho.len();
     if n == 0 || p.len() != n {
@@ -420,8 +426,7 @@ pub fn energy_from_pressure(rho: &[f64], p: &[f64]) -> Result<Vec<f64>, Error> {
         if rho[i] <= 0.0 || p[i] <= 0.0 {
             return Err(Error::InvalidArgs);
         }
-        // bracket e in [E0*10^-1, E0*10^4] (250 K to ~3e4 K equivalent)
-        let (mut lo, mut hi) = (78408.4e-1, 78408.4e4);
+        let (mut lo, mut hi) = energy_bracket(rho[i], p[i]);
         for _ in 0..200 {
             let mid = 0.5 * (lo + hi);
             let p_mid = eqair_pressure_at(rho[i], mid);
@@ -434,6 +439,56 @@ pub fn energy_from_pressure(rho: &[f64], p: &[f64]) -> Result<Vec<f64>, Error> {
         out.push(0.5 * (lo + hi));
     }
     Ok(out)
+}
+
+/// the search window for one (rho, p) inversion: a tight bracket around the
+/// cold-branch root when the target sits below the region's first Z break,
+/// otherwise the first upward crossing of the target on the hot fits.
+fn energy_bracket(rho: f64, p: f64) -> (f64, f64) {
+    let y = (rho / RHO0).log10();
+    let region = if y <= -4.5 {
+        0
+    } else if y <= -0.5 {
+        1
+    } else {
+        2
+    };
+    // the cold branch is linear, so its root is closed form; the bisection
+    // still runs so the answer keeps the shipped rounding.
+    let e_cold = p / ((COLD_GAMM[region] - 1.0) * rho);
+    if (e_cold / E0).log10() <= Z_BREAKS[region][0] {
+        return (0.5 * e_cold, 2.0 * e_cold);
+    }
+    // hot target: each fit block is internally monotone but the fit steps
+    // down at every block break, so a bracket that straddles a break bisects
+    // onto the step instead of the root. pick the first hot block whose upper
+    // break reaches the target and bisect inside that block only. this also
+    // selects the lowest-energy root, which is the branch the shipped cold
+    // production states already use.
+    let n_segments = match region {
+        0 => 5,
+        1 => 4,
+        _ => 3,
+    };
+    for k in 0..n_segments {
+        let z_lo = Z_BREAKS[region][k];
+        let z_hi = if k + 1 < n_segments {
+            Z_BREAKS[region][k + 1]
+        } else {
+            4.0
+        };
+        let e_hi = E0 * 10_f64.powf(z_hi);
+        if eqair_pressure_at(rho, e_hi) >= p {
+            // stay just inside this block so the bracket never straddles the
+            // step down at its lower break; the previous block already had its
+            // chance to reach the target at the break itself.
+            let e_lo = E0 * 10_f64.powf(z_lo + 1.0e-9);
+            return (e_lo.min(e_hi), e_hi);
+        }
+    }
+    // above every root the fits can reach: answer the top of the window,
+    // matching the old clamp at the bracket's upper end.
+    (E0 * 10_f64.powf(Z_BREAKS[region][n_segments - 1]), E0 * 1e4)
 }
 
 /// the closure at a single point: pressure from (rho, e).

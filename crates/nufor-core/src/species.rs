@@ -83,8 +83,8 @@ impl SpeciesState {
     pub fn renorm(&mut self, k: usize) {
         let sum: f64 = self.y.iter().map(|row| row[k]).sum();
         if sum > 0.0 {
-            for i in 0..NS {
-                self.y[i][k] /= sum;
+            for row in self.y.iter_mut() {
+                row[k] /= sum;
             }
         }
     }
@@ -92,20 +92,20 @@ impl SpeciesState {
     pub fn sanitize(&mut self, k: usize) -> f64 {
         let mut sum = 0.0f64;
         let mut worst = 0.0f64;
-        for i in 0..NS {
-            if self.y[i][k] < 0.0 {
-                worst = worst.max(-self.y[i][k]);
-                self.y[i][k] = 0.0;
+        for row in self.y.iter_mut() {
+            if row[k] < 0.0 {
+                worst = worst.max(-row[k]);
+                row[k] = 0.0;
             }
-            if self.y[i][k] > 1.0 {
-                worst = worst.max(self.y[i][k] - 1.0);
-                self.y[i][k] = 1.0;
+            if row[k] > 1.0 {
+                worst = worst.max(row[k] - 1.0);
+                row[k] = 1.0;
             }
-            sum += self.y[i][k];
+            sum += row[k];
         }
         if sum > 0.0 {
-            for i in 0..NS {
-                self.y[i][k] /= sum;
+            for row in self.y.iter_mut() {
+                row[k] /= sum;
             }
         }
         worst
@@ -117,8 +117,8 @@ impl SpeciesState {
         let mut worst = 0.0f64;
         for k in 0..n {
             let mut sum = 0.0;
-            for i in 0..NS {
-                sum += self.y[i][k];
+            for row in &self.y {
+                sum += row[k];
             }
             worst = worst.max((sum - 1.0).abs());
         }
@@ -149,8 +149,8 @@ mod tests {
     #[test]
     fn pure_species_molar_mass() {
         let mut s = SpeciesState::air(1);
-        for i in 0..NS {
-            s.y[i][0] = 0.0;
+        for row in &mut s.y {
+            row[0] = 0.0;
         }
         s.y[crate::park::N_O2][0] = 1.0;
         assert!((s.mix_molar_mass(0) - M[1]).abs() < 1e-15);
@@ -164,9 +164,9 @@ mod tests {
         let worst = s.sanitize(0);
         assert!((worst - 0.2).abs() < 1e-12);
         let mut sum = 0.0;
-        for i in 0..NS {
-            sum += s.y[i][0];
-            assert!(s.y[i][0] >= 0.0 && s.y[i][0] <= 1.0);
+        for row in &s.y {
+            sum += row[0];
+            assert!(row[0] >= 0.0 && row[0] <= 1.0);
         }
         assert!((sum - 1.0).abs() < 1e-12);
         assert!(s.max_sum_drift() < 1e-12);

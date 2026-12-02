@@ -402,8 +402,10 @@ mod visc_tests {
             )
             .unwrap();
         }
-        for k in 0..nx * ny {
-            let s: f64 = (0..crate::park::NS).map(|q| sp.y[q][k]).sum();
+        for s in (0..nx * ny).map(|k| {
+            let s: f64 = sp.y.iter().map(|row| row[k]).sum();
+            s
+        }) {
             assert!((s - 1.0).abs() < 1e-9);
         }
     }
@@ -424,9 +426,9 @@ mod visc_tests {
             my: vec![0.0; nx * ny],
             e: vec![0.0; nx * ny],
         };
-        for k in 0..nx * ny {
+        for e in st.e.iter_mut() {
             // the conserved energy holds the total energy per volume.
-            st.e[k] = rho * (closure5::internal_energy_at(t_expect, &y) + 0.5 * u * u);
+            *e = rho * (closure5::internal_energy_at(t_expect, &y) + 0.5 * u * u);
         }
         let mut sp = crate::species::SpeciesState::uniform(nx * ny, &y).unwrap();
         let bc = crate::solver2d::Boundaries2d {
@@ -580,8 +582,10 @@ mod visc_tests {
             "catalytic wall must deplete wall atoms: full {n_atoms_f} vs non {n_atoms_n}"
         );
         // and the wall rows must stay normalized after the update
-        for k in 0..nx * ny {
-            let s: f64 = (0..crate::park::NS).map(|q| sp_f.y[q][k]).sum();
+        for (k, s) in (0..nx * ny).map(|k| {
+            let s: f64 = sp_f.y.iter().map(|row| row[k]).sum();
+            (k, s)
+        }) {
             assert!((s - 1.0).abs() < 1e-9, "sum Y = {s} at {k}");
         }
     }

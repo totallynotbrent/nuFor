@@ -123,11 +123,11 @@ contains
     do i = 3, nx_l+2
       do f = 2, ny_
         muf = 0.5_DP * (mu(i,f-1) + mu(i,f))
-        gux = 0.5_DP * (gu(1,i,f-1) + gu(1,i,f))
-        guy = 0.5_DP * (gu(2,i,f-1) + gu(2,i,f))
-        gvx = 0.5_DP * (gu(3,i,f-1) + gu(3,i,f))
-        gvy = 0.5_DP * (gu(4,i,f-1) + gu(4,i,f))
-        gty = 0.5_DP * (gu(6,i,f-1) + gu(6,i,f))
+        gux = gu(1,i,f-1) + 0.5_DP * (gu(1,i,f) - gu(1,i,f-1))
+        guy = gu(2,i,f-1) + 0.5_DP * (gu(2,i,f) - gu(2,i,f-1))
+        gvx = gu(3,i,f-1) + 0.5_DP * (gu(3,i,f) - gu(3,i,f-1))
+        gvy = gu(4,i,f-1) + 0.5_DP * (gu(4,i,f) - gu(4,i,f-1))
+        gty = gu(6,i,f-1) + 0.5_DP * (gu(6,i,f) - gu(6,i,f-1))
         divw = gux + gvy
         txy = muf * (guy + gvx)
         tyy = muf * (gvy * 2.0_DP - divw * 2.0_DP / 3.0_DP)
@@ -186,16 +186,27 @@ contains
 
   ! per-cell molecular viscosity, direct-read route (fused_state_mu):
   ! t from the cea table at (rho, e), then sutherland.
-  subroutine lam_mu_slab(rho, ein, nx_l, ny_, mu0, t0_ref, s_par, mu_out)
-    integer, intent(in) :: nx_l, ny_
-    real(DP), intent(in) :: rho(nx_l+4, ny_), ein(nx_l+4, ny_)
-    real(DP), intent(in) :: mu0, t0_ref, s_par
+  subroutine lam_mu_slab(rho, mx, my, e, nx_l, ny_, mu0, t0_ref, s_par, closure, gamma, mu_out)
+    integer, intent(in) :: nx_l, ny_, closure
+    real(DP), intent(in) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
+                            my(nx_l+4, ny_), e(nx_l+4, ny_)
+    real(DP), intent(in) :: mu0, t0_ref, s_par, gamma
     real(DP), intent(out) :: mu_out(nx_l+4, ny_)
-    real(DP) :: tt
+    real(DP) :: tt, r, pp, u, v, ein
     integer :: i, j
     do j = 1, ny_
       do i = 1, nx_l+4
-        call cea_t_at(rho(i,j), ein(i,j), tt)
+        u = mx(i,j) / max(rho(i,j), 1.0e-12_DP)
+        v = my(i,j) / max(rho(i,j), 1.0e-12_DP)
+        ein = e(i,j) / max(rho(i,j), 1.0e-12_DP) &
+            - 0.5_DP * (u**2 + v**2)
+        if (closure == 0) then
+          call cea_t_at(rho(i,j), ein, tt)
+        else
+          r = max(rho(i,j), 1.0e-12_DP)
+          pp = (gamma - 1.0_DP) * r * ein
+          tt = pp / (r * 287.05_DP)
+        end if
         tt = max(tt, 1.0_DP)
         mu_out(i,j) = mu0 * (tt / t0_ref)**1.5_DP * (t0_ref + s_par) / (tt + s_par)
       end do
@@ -216,9 +227,9 @@ contains
   ! caller's eddy pass (empty flag = laminar).
   subroutine viscous_add_slab2(rho, mx, my, e, nx_l, ny_, dx, dy, dt, &
                                mu_cells, mu_t, has_turb, mu0, t0_ref, s_par, &
-                               pr, pr_t, tw, gamma, r_gas, bc_s, bc_n, &
+                               pr, pr_t, tw, gamma, r_gas, closure, bc_s, bc_n, &
                                west_dom, east_dom, solid_mask, nranks)
-   integer, intent(in) :: nx_l, ny_, nranks
+   integer, intent(in) :: nx_l, ny_, nranks, closure
    real(DP), intent(inout) :: rho(nx_l+4, ny_), mx(nx_l+4, ny_), &
                               my(nx_l+4, ny_), e(nx_l+4, ny_)
    real(DP), intent(in) :: dx, dy, dt
@@ -232,14 +243,18 @@ contains
     real(DP), allocatable :: u(:,:), v(:,:), tt(:,:)
     real(DP), allocatable :: u2(:,:), v2(:,:), t2(:,:)
     real(DP), allocatable :: fxv(:,:,:), fyv(:,:,:), gu(:,:,:)
-    real(DP) :: ein, kap, kap_t, dtdn, q_wall
+    real(DP) :: ein, kap, kap_t, dtdn, q_wall, r, pp
     real(DP) :: gux, guy, gvx, gvy, gtx, gty
     real(DP) :: muf, mu_tf, divw, txx, txy, tyy, q, uf, vf, dudx, dvdx, dudy, dvdy
     integer :: i, j, f, k
     logical :: west, east, south, north
 
     if (mu0 <= 0.0_DP) return
-    kap = gamma * r_gas / ((gamma - 1.0_DP) * pr)
+    if (closure == 0) then
+      kap = gamma * r_gas / ((gamma - 1.0_DP) * pr)
+    else
+      kap = gamma / ((gamma - 1.0_DP) * pr)
+    end if
     kap_t = gamma / ((gamma - 1.0_DP) * pr_t)
 
     allocate(u(nx_l+4, ny_), v(nx_l+4, ny_), tt(nx_l+4, ny_))
@@ -254,7 +269,13 @@ contains
         v(i,j) = my(i,j) / max(rho(i,j), 1.0e-12_DP)
         ein = e(i,j) / max(rho(i,j), 1.0e-12_DP) &
             - 0.5_DP * (u(i,j)**2 + v(i,j)**2)
-        call cea_t_at(rho(i,j), ein, tt(i,j))
+        if (closure == 0) then
+          call cea_t_at(rho(i,j), ein, tt(i,j))
+        else
+          r = max(rho(i,j), 1.0e-12_DP)
+          pp = (gamma - 1.0_DP) * r * ein
+          tt(i,j) = pp / (r * 287.05_DP)
+        end if
         tt(i,j) = max(tt(i,j), 1.0_DP)
       end do
     end do
@@ -310,29 +331,34 @@ contains
     ! body-adjacent cell gradient override: a fluid cell next to a solid
     ! cell uses a one-sided stencil along the blocked axis so the wall
     ! flux reads a fluid-cell gradient, not the huge wall slope
-    ! (mirrors Rust viscous2d.rs:838-892). guards keep reads inside the
-    ! local slab — at np>1 ghost columns carry neighbor halo data, so
-    ! i+2 must stay <= nx_l+2 (local east edge) and i-2 >= 3 (local west edge).
+    ! (mirrors Rust viscous2d.rs:838-892). the override also covers the
+    ! ghost columns the seam faces read, so a cell's gradient depends only
+    ! on its global neighbours and not on the decomposition. rust applies
+    ! the override to every global cell, so a slab boundary must not change
+    ! the answer: the stencil guards test reach, not slab position.
+    ! the domain-edge ghost copies hold no global cell and are skipped.
     do j = 1, ny_
-      do i = 3, nx_l+2
+      do i = 2, nx_l+3
+        if (west_dom .and. i < 3) cycle
+        if (east_dom .and. i > nx_l+2) cycle
         if (.not. solid_mask(i,j)) then
           west = solid_mask(i-1,j)
           east = solid_mask(i+1,j)
           south = (j > 1) .and. solid_mask(i,j-1)
           north = (j < ny_) .and. solid_mask(i,j+1)
           if (west .or. east) then
-            if (west .and. .not. east .and. (i <= nx_l+1)) then
-              ! wall on west, sample to the right — i+2 local fluid
+            if (west .and. .not. east .and. (i + 2 <= nx_l+4)) then
+              ! wall on west, sample to the right: i+1 and i+2 are fluid
               gu(1,i,j) = (-3.0_DP*u(i,j) + 4.0_DP*u(i+1,j) - u(i+2,j)) / (2.0_DP*dx)
               gu(3,i,j) = (-3.0_DP*v(i,j) + 4.0_DP*v(i+1,j) - v(i+2,j)) / (2.0_DP*dx)
               gu(5,i,j) = (-3.0_DP*tt(i,j) + 4.0_DP*tt(i+1,j) - tt(i+2,j)) / (2.0_DP*dx)
-            else if (east .and. .not. west .and. (i >= 4)) then
-              ! wall on east, sample to the left — i-2 local fluid
+            else if (east .and. .not. west .and. (i - 2 >= 1)) then
+              ! wall on east, sample to the left: i-1 and i-2 are fluid
               gu(1,i,j) = (3.0_DP*u(i,j) - 4.0_DP*u(i-1,j) + u(i-2,j)) / (2.0_DP*dx)
               gu(3,i,j) = (3.0_DP*v(i,j) - 4.0_DP*v(i-1,j) + v(i-2,j)) / (2.0_DP*dx)
               gu(5,i,j) = (3.0_DP*tt(i,j) - 4.0_DP*tt(i-1,j) + tt(i-2,j)) / (2.0_DP*dx)
             else
-              ! solid both sides, or override stencil would leave slab — central
+              ! solid both sides, or the stencil leaves the slab: central
               gu(1,i,j) = (u(i+1,j) - u(i-1,j)) / (2.0_DP*dx)
               gu(3,i,j) = (v(i+1,j) - v(i-1,j)) / (2.0_DP*dx)
               gu(5,i,j) = (tt(i+1,j) - tt(i-1,j)) / (2.0_DP*dx)
@@ -416,11 +442,16 @@ contains
         else
           mu_tf = 0.0_DP
         end if
-        gux = 0.5_DP * (gu(1,i,j) + gu(1,i+1,j))
-        guy = 0.5_DP * (gu(2,i,j) + gu(2,i+1,j))
-        gvx = 0.5_DP * (gu(3,i,j) + gu(3,i+1,j))
-        gvy = 0.5_DP * (gu(4,i,j) + gu(4,i+1,j))
-        gtx = 0.5_DP * (gu(5,i,j) + gu(5,i+1,j))
+        ! rust's face_grad_interp interpolates as a + w*(b-a) with w the
+        ! face's position between the two cell centres. on a uniform grid
+        ! w is 0.5, but the two forms are not the same in floating point,
+        ! and the shear terms cancel two large gradients, so the form has
+        ! to match exactly.
+        gux = gu(1,i,j) + 0.5_DP * (gu(1,i+1,j) - gu(1,i,j))
+        guy = gu(2,i,j) + 0.5_DP * (gu(2,i+1,j) - gu(2,i,j))
+        gvx = gu(3,i,j) + 0.5_DP * (gu(3,i+1,j) - gu(3,i,j))
+        gvy = gu(4,i,j) + 0.5_DP * (gu(4,i+1,j) - gu(4,i,j))
+        gtx = gu(5,i,j) + 0.5_DP * (gu(5,i+1,j) - gu(5,i,j))
         divw = gux + gvy
         txx = (muf + mu_tf) * (gux * 2.0_DP - divw * 2.0_DP / 3.0_DP)
         txy = (muf + mu_tf) * (guy + gvx)
@@ -477,11 +508,11 @@ contains
         else
           mu_tf = 0.0_DP
         end if
-        gux = 0.5_DP * (gu(1,i,f-1) + gu(1,i,f))
-        guy = 0.5_DP * (gu(2,i,f-1) + gu(2,i,f))
-        gvx = 0.5_DP * (gu(3,i,f-1) + gu(3,i,f))
-        gvy = 0.5_DP * (gu(4,i,f-1) + gu(4,i,f))
-        gty = 0.5_DP * (gu(6,i,f-1) + gu(6,i,f))
+        gux = gu(1,i,f-1) + 0.5_DP * (gu(1,i,f) - gu(1,i,f-1))
+        guy = gu(2,i,f-1) + 0.5_DP * (gu(2,i,f) - gu(2,i,f-1))
+        gvx = gu(3,i,f-1) + 0.5_DP * (gu(3,i,f) - gu(3,i,f-1))
+        gvy = gu(4,i,f-1) + 0.5_DP * (gu(4,i,f) - gu(4,i,f-1))
+        gty = gu(6,i,f-1) + 0.5_DP * (gu(6,i,f) - gu(6,i,f-1))
         divw = gux + gvy
         txy = (muf + mu_tf) * (guy + gvx)
         tyy = (muf + mu_tf) * (gvy * 2.0_DP - divw * 2.0_DP / 3.0_DP)

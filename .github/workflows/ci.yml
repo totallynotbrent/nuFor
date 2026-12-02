@@ -21,7 +21,11 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          bash .github/scripts/linux_toolchain.sh gfortran cmake libhdf5-dev python3-numpy
+          # the case gates drive `cargo run --example ...`, so this job links
+          # the fortran kernel library even though it runs no solver. the
+          # kernels import the mpi module, so openmpi is a build dependency
+          # here exactly as it is in the native job.
+          bash .github/scripts/linux_toolchain.sh gfortran cmake libhdf5-dev python3-numpy libopenmpi-dev openmpi-bin
           rustup component add rustfmt clippy
       - name: Install toolchain (Windows)
         if: runner.os == 'Windows'
@@ -103,10 +107,72 @@ jobs:
       - name: Build + FFI integration tests
         shell: bash
         run: cargo test --workspace
+      - name: Planar thread-parity gate (np=1..8 threads)
+        shell: bash
+        run: |
+          # every production planar lane must reproduce the single-thread
+          # answer bit for bit at 1, 2, 4, and 8 threads: the euler march,
+          # the laminar viscous march, the sa coupled march, and the
+          # body-masked march. the sharded kernels evaluate their stencils
+          # in parallel and apply the results in canonical order, so the
+          # thread count changes the schedule and nothing else.
+          bin=$(python3 tools/test_binary.py parallel_planar)
+          for test in \
+            model_euler_march_is_bit_identical_at_every_thread_count \
+            model_viscous_march_is_bit_identical_at_every_thread_count \
+            model_sa_march_is_bit_identical_at_every_thread_count \
+            body_masked_march_is_bit_identical_at_every_thread_count; do
+            log=$("$bin" --exact "$test" --nocapture 2>&1) || true
+            echo "$log"
+            if ! echo "$log" | grep -q '1 passed; 0 failed'; then
+              echo "::error::$test failed"
+              exit 1
+            fi
+          done
+      - name: MPI CLI parity gate (np=1..4)
+        shell: bash
+        run: |
+          # the command-line path, not just the core driver: a case written
+          # to disk, marched by the built binary under mpirun, and compared
+          # across rank counts. the core gates in mpi_parity.rs cover the
+          # fortran kernel; this covers the dispatcher that decides which
+          # lane a case takes.
+          #
+          # the launcher probe used to require a world size above one, so
+          # `mpirun -np 1` silently ran the serial rust march while np=2..4
+          # ran the fortran one. the cross-rank comparison then compared two
+          # different implementations and looked like a rank-parity result.
+          # the test asserts every run took the mpi lane by reading the
+          # branch marker out of the run's stdout, so that fallback fails
+          # the gate instead of passing it.
+          cargo test -p nufor-cli --test mpi_cli_parity -- --nocapture
+      - name: MPI body-on-a-rank-seam gate (np=1..4)
+        shell: bash
+        run: |
+          # a body that straddles a rank seam exercises the part of the
+          # viscous and sa kernels that the uniform-body gate does not:
+          # the body-adjacent gradient override has to read the neighbour's
+          # solid mask across the seam and its stencil has to reach the
+          # neighbour's cells. the seam face then averages the gradient of
+          # an owned cell with the gradient of a ghost cell, so the override
+          # has to be applied at the ghost column too.
+          #
+          # the defect this catches: the override loop stopped at the owned
+          # columns, so the ghost column kept its plain centred difference
+          # while the owned cell beside it got the one-sided wall stencil.
+          # the seam face averaged the two and the answer depended on the
+          # rank split. the measured drift was 5.87e-06 on the x-momentum
+          # after one step and 7.44e-05 on the turbulence plane after three.
+          #
+          # the contract is bit-identity across the rank counts of one
+          # fortran kernel. the serial rust march is a different
+          # implementation of the same scheme and is not part of this
+          # comparison.
+          cargo test -p nufor-cli --test mpi_cli_body_seam -- --nocapture
       - name: MPI parity smoke (np=1 + np=2)
         shell: bash
         run: |
-          bin=$(ls -t target/debug/deps/mpi_parity-* | grep -v '\.d$' | head -1)
+          bin=$(python3 tools/test_binary.py mpi_parity)
           # one gate invocation: run under mpirun, retry up to 3 times when
           # the prte teardown race swallows the harness output. mpirun's own
           # exit code is launcher noise (one rank's finalize races the other).
@@ -139,21 +205,64 @@ jobs:
               fi
             fi
           }
-          check 1 mpi_np1_matches_rust_sod2d
-          check 2 mpi_np1_matches_rust_sod2d
-          check 1 mpi_np1_matches_rust_uniform_eqair
-          check 2 mpi_np1_matches_rust_uniform_eqair
-          # the laminar viscous march: fortran vs the rust viscous twin,
-          # exact on the body-free class (sutherland + cea closure T)
-          check 1 mpi_np1_visc_matches_rust
-          check 2 mpi_np1_visc_matches_rust
-          # the sa gate asserts its own tolerance inside the test
-          check 1 mpi_np1_sa_matches_rust
-          check 2 mpi_np1_sa_matches_rust
+          # the eqair lanes run at np=1..4: the rank seam has to hold at
+          # every decomposition, not just the two-count baseline.
+          for np in 1 2 3 4; do
+            check "$np" mpi_np1_matches_rust_sod2d
+            check "$np" mpi_np1_matches_rust_uniform_eqair
+            check "$np" mpi_np1_visc_matches_rust
+            check "$np" mpi_np1_sa_matches_rust
+            check "$np" mpi_eqair_reservoir_matches_rust
+          done
           # the two-temperature gate holds exact-zero parity on the e_v
           # plane and on the conserved march (it asserts both in the test)
           check 1 mpi_np1_2t_matches_rust
           check 2 mpi_np1_2t_matches_rust
+          # the plain perfect-gas planar lane: the fortran heun march over
+          # the rank slabs against the serial rust oracle, at np=1..4.
+          # the reservoir gate proves the ghost moved the edge cell, and
+          # the body gate proves the solid mask crossed the seams.
+          for np in 1 2 3 4; do
+            check "$np" mpi_perfect_matches_rust_sod2d
+            check "$np" mpi_perfect_reservoir_matches_rust
+            check "$np" mpi_perfect_body_matches_rust
+          done
+          # the perfect-gas viscous lane: the euler/viscous heun step over
+          # the rank slabs against the serial rust oracle at np=1..4. the
+          # reservoir gate proves the ghost still moves the edge cell when
+          # the diffusion bound is active, and the body gate proves the
+          # solid mask and the body wall survive the rank seams.
+          for np in 1 2 3 4; do
+            check "$np" mpi_perfect_viscous_reservoir_matches_rust
+            check "$np" mpi_perfect_viscous_body_matches_rust
+          done
+          # the perfect-gas coupled sa lane: the state and the nu_tilde
+          # plane have to match the serial oracle at every rank count, and
+          # the turbulence transport has to have moved nu_tilde.
+          for np in 1 2 3 4; do
+            check "$np" mpi_perfect_sa_matches_rust
+            check "$np" mpi_perfect_sa_reservoir_matches_rust
+            check "$np" mpi_perfect_sa_body_matches_rust
+          done
+          # the equilibrium-air coupled sa lane with a reservoir inflow:
+          # the eqair closure rebuilds the ghost from the edge cell's own
+          # internal energy, and the turbulence plane has to cross the seam
+          # with it.
+          for np in 1 2 3 4; do
+            check "$np" mpi_eqair_sa_reservoir_matches_rust
+          done
+          # the equilibrium-air coupled sa lane with a body mask: the
+          # turbulence plane has to seal against the body's wall treatment
+          # across the rank seams.
+          for np in 1 2 3 4; do
+            check "$np" mpi_eqair_sa_body_matches_rust
+          done
+          # the equilibrium-air viscous lane with a reservoir inflow: the
+          # ghost is re-derived from the edge cell on every stage, so the
+          # seam has to carry that state while the diffusion is active.
+          for np in 1 2 3 4; do
+            check "$np" mpi_eqair_viscous_reservoir_matches_rust
+          done
           # the five-species carrier gate: the seam disagreement must be
           # bitwise zero and the gather must reproduce the seed (asserted
           # inside the test)
@@ -164,6 +273,14 @@ jobs:
           # 1e-10 relative tolerance inside the test)
           check 1 mpi_pg2t_matches_rust_sod2d
           check 2 mpi_pg2t_matches_rust_sod2d
+          # the reservoir boundary in both two-temperature lanes: the
+          # boundary used to fall back to transmissive, so a case run
+          # under mpirun lost its inflow without any error. the gates
+          # assert the parity and that the edge cell actually moved.
+          for np in 1 2 3 4; do
+            check "$np" mpi_2t_reservoir_matches_rust
+            check "$np" mpi_pg2t_reservoir_matches_rust
+          done
           # the nine-species combustion march: known-divergent characterization
           # gate, reported non-blockingly (the pinned residual is documented
           # in docs/numerics/parallel/mpi.md; the strict assertion stays in
@@ -210,9 +327,13 @@ jobs:
           check 4 mpi_mpieqair_visc_body_matches_serial
           # the sa rans body gate: eqair case with a circular body + no-slip
           # wall, fortran sa transport vs serial rust sa model. the test has
-          # no assert yet: the ~0.27 rel off-body drift is a Fortran/Rust
-          # transport numerics gap, not a body-band bug. reported as a
-          # measured number so the drift can be bounded once it lands.
+          # no assert yet: the measured off-body drift is 3.855e+01 relative
+          # on the y-momentum. the suspected cause is a contract mismatch,
+          # not a transport numerics gap: the rust oracle passes no body to
+          # the sa march, so it applies no solid mask and no mirror-wall
+          # flux, while the fortran lane applies both. that reading is
+          # unconfirmed until the oracle gets a body-aware path. reported
+          # as a measured number rather than asserted.
           check 1 mpi_np1_sa_body_matches_rust
           check 2 mpi_np1_sa_body_matches_rust
           check 3 mpi_np1_sa_body_matches_rust
@@ -256,10 +377,35 @@ jobs:
             exit 1
           fi
           unset NUFOUR_PG2T_DUMP_DIR
+          # within-fortran bit identity for the plain perfect-gas lane:
+          # identical gathered bytes at np=1,2,3,4
+          export NUFOUR_PERFECT_DUMP_DIR="$RUNNER_TEMP/nufor_perfect_bits"
+          mkdir -p "$NUFOUR_PERFECT_DUMP_DIR"
+          rm -f "$NUFOUR_PERFECT_DUMP_DIR"/nufor_perfect_np*.bin
+          for n in 1 2 3 4; do
+            log=""
+            ok=0
+            for attempt in 1 2 3; do
+              log=$(mpirun --allow-run-as-root --oversubscribe -np "$n" "$bin" --exact mpi_perfect_np_bit_identity_dump --nocapture --ignored 2>&1) || true
+              echo "$log"
+              ok=$(echo "$log" | grep -c '1 passed; 0 failed')
+              if [ "$ok" -ge 1 ]; then break; fi
+              echo "attempt $attempt for np=$n lost the harness output, retrying"
+            done
+            if [ "$ok" -lt 1 ]; then
+              echo "::error::np=$n perfect bit-identity dump failed (ok=$ok)"
+              exit 1
+            fi
+          done
+          if ! cmp -s "$NUFOUR_PERFECT_DUMP_DIR/nufor_perfect_np1.bin" "$NUFOUR_PERFECT_DUMP_DIR/nufor_perfect_np2.bin"              || ! cmp -s "$NUFOUR_PERFECT_DUMP_DIR/nufor_perfect_np1.bin" "$NUFOUR_PERFECT_DUMP_DIR/nufor_perfect_np3.bin"              || ! cmp -s "$NUFOUR_PERFECT_DUMP_DIR/nufor_perfect_np1.bin" "$NUFOUR_PERFECT_DUMP_DIR/nufor_perfect_np4.bin"; then
+            echo "::error::perfect-gas np=1,2,3,4 gathered states are not byte-identical"
+            exit 1
+          fi
+          unset NUFOUR_PERFECT_DUMP_DIR
       - name: MPI distributed restart gate (np=1 + np=2 + np=3)
         shell: bash
         run: |
-          bin=$(ls -t target/debug/deps/mpi_restart-* | grep -v '\.d$' | head -1)
+          bin=$(python3 tools/test_binary.py mpi_restart)
           export NUFOUR_MPI_RESTART_DIR="$RUNNER_TEMP/nufor_mpi_restart_gate"
           mkdir -p "$NUFOUR_MPI_RESTART_DIR"
           for test in mpi_split_restart_reproduces_continuous mpi_split_restart_2t_reproduces_continuous mpi_split_restart_park5_reproduces_continuous; do

@@ -10,12 +10,12 @@
 //! no tolerance is loosened as a parity fix: the bound below is the measured
 //! ceiling, and the test fails if the measured residual exceeds it.
 
-use nufor_core::{
-    advance2d_model_rk2, chem_lane::ChemLane, grid2d, Boundaries2d, Bc2d, ConservedState2d,
-    ThermoModel,
-};
 use nufor_core::combustion_march::{advance2d_combustion_rk2, CombustionState};
 use nufor_core::state2d::cons_to_prim2d;
+use nufor_core::{
+    advance2d_model_rk2, chem_lane::ChemLane, grid2d, Bc2d, Boundaries2d, ConservedState2d,
+    ThermoModel,
+};
 
 // sod shock-tube split at x = 0.5 over [0, 1] x [0, 0.04].
 const XMID: f64 = 0.5;
@@ -53,7 +53,14 @@ fn sod_primitives(nx: usize, ny: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f6
 
 /// shared conserved state for both lanes at the sod ic: same (rho, mx, e)
 /// for combustion and reference so the only difference is the flux closure.
-fn shared_state(nx: usize, ny: usize, rho: &[f64], u: &[f64], v: &[f64], p: &[f64]) -> ConservedState2d {
+fn shared_state(
+    nx: usize,
+    ny: usize,
+    rho: &[f64],
+    u: &[f64],
+    v: &[f64],
+    p: &[f64],
+) -> ConservedState2d {
     let n = nx * ny;
     let mut mx = vec![0.0f64; n];
     let mut my = vec![0.0f64; n];
@@ -64,13 +71,28 @@ fn shared_state(nx: usize, ny: usize, rho: &[f64], u: &[f64], v: &[f64], p: &[f6
         my[k] = rho[k] * v[k];
         e[k] = rho[k] * et;
     }
-    ConservedState2d { rho: rho.to_vec(), mx, my, e }
+    ConservedState2d {
+        rho: rho.to_vec(),
+        mx,
+        my,
+        e,
+    }
 }
 
 fn combustion_species(nx: usize, ny: usize) -> CombustionState {
     let n = nx * ny;
     let lane = ChemLane::Li2004;
-    let fill = [2.016 / 18.016f64, 16.0 / 18.016f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let fill = [
+        2.016 / 18.016f64,
+        16.0 / 18.016f64,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
     CombustionState::uniform(lane, n, &fill)
 }
 
@@ -101,9 +123,16 @@ fn shock_column(p_ref: &[f64], nx: usize, ny: usize) -> usize {
 }
 
 /// per-variable per-column relative difference table.
+#[allow(clippy::too_many_arguments)]
 fn residual_table(
-    rho_c: &[f64], mx_c: &[f64], my_c: &[f64], e_c: &[f64],
-    rho_r: &[f64], mx_r: &[f64], my_r: &[f64], e_r: &[f64],
+    rho_c: &[f64],
+    mx_c: &[f64],
+    my_c: &[f64],
+    e_c: &[f64],
+    rho_r: &[f64],
+    mx_r: &[f64],
+    my_r: &[f64],
+    e_r: &[f64],
 ) -> Vec<(f64, f64, f64, f64, f64)> {
     let n = rho_c.len();
     let mut rows = Vec::with_capacity(n);
@@ -117,7 +146,13 @@ fn residual_table(
     rows
 }
 
-fn run_lanes(nx: usize, ny: usize, nsteps: usize, cfl: f64, muscl: bool) -> (ConservedState2d, ConservedState2d, f64) {
+fn run_lanes(
+    nx: usize,
+    ny: usize,
+    nsteps: usize,
+    cfl: f64,
+    muscl: bool,
+) -> (ConservedState2d, ConservedState2d, f64) {
     let (rho, u, v, p) = sod_primitives(nx, ny);
 
     let mut state_c = shared_state(nx, ny, &rho, &u, &v, &p);
@@ -128,16 +163,7 @@ fn run_lanes(nx: usize, ny: usize, nsteps: usize, cfl: f64, muscl: bool) -> (Con
 
     for _ in 0..nsteps {
         let mut sp = combustion_species(nx, ny);
-        advance2d_combustion_rk2(
-            &mut state_c,
-            &mut sp,
-            &g,
-            cfl,
-            muscl,
-            &bc,
-            1,
-            false,
-        ).unwrap();
+        advance2d_combustion_rk2(&mut state_c, &mut sp, &g, cfl, muscl, &bc, 1, false).unwrap();
         advance2d_model_rk2(
             &mut state_r,
             &g,
@@ -147,7 +173,8 @@ fn run_lanes(nx: usize, ny: usize, nsteps: usize, cfl: f64, muscl: bool) -> (Con
             &bc,
             1,
             None,
-        ).unwrap();
+        )
+        .unwrap();
     }
 
     (state_c, state_r, cfl * g.dx)
@@ -170,8 +197,14 @@ fn combustion_sod_residual_table() {
 
     let shock_col = shock_column(&p_r, nx, ny);
     let rows = residual_table(
-        &state_c.rho, &state_c.mx, &state_c.my, &state_c.e,
-        &state_r.rho, &state_r.mx, &state_r.my, &state_r.e,
+        &state_c.rho,
+        &state_c.mx,
+        &state_c.my,
+        &state_c.e,
+        &state_r.rho,
+        &state_r.mx,
+        &state_r.my,
+        &state_r.e,
     );
 
     // worst mx relative difference overall and at the shock column.
@@ -190,9 +223,15 @@ fn combustion_sod_residual_table() {
     }
 
     println!("combustion sod-shock residual characterization");
-    println!("  nx={} ny={} nsteps={} cfl={} muscl={}", nx, ny, nsteps, cfl, muscl);
+    println!(
+        "  nx={} ny={} nsteps={} cfl={} muscl={}",
+        nx, ny, nsteps, cfl, muscl
+    );
     println!("  shock column (max |dp/dx|): {}", shock_col);
-    println!("  worst mx rel diff: {:.6} at column {}", worst_mx, worst_mx_col);
+    println!(
+        "  worst mx rel diff: {:.6} at column {}",
+        worst_mx, worst_mx_col
+    );
     println!("  mx rel diff at shock column: {:.6}", mx_at_shock);
 
     // per-variable maxima at the shock column and globally.
@@ -213,10 +252,22 @@ fn combustion_sod_residual_table() {
         }
     }
 
-    println!("  rho rel diff: max={:.6} at_shock={:.6}", worst_rho, rho_at_shock);
-    println!("  mx  rel diff: max={:.6} at_shock={:.6}", worst_mx, mx_at_shock);
-    println!("  my  rel diff: max={:.6} at_shock={:.6}", worst_my, my_at_shock);
-    println!("  e   rel diff: max={:.6} at_shock={:.6}", worst_e, e_at_shock);
+    println!(
+        "  rho rel diff: max={:.6} at_shock={:.6}",
+        worst_rho, rho_at_shock
+    );
+    println!(
+        "  mx  rel diff: max={:.6} at_shock={:.6}",
+        worst_mx, mx_at_shock
+    );
+    println!(
+        "  my  rel diff: max={:.6} at_shock={:.6}",
+        worst_my, my_at_shock
+    );
+    println!(
+        "  e   rel diff: max={:.6} at_shock={:.6}",
+        worst_e, e_at_shock
+    );
 
     // localization check: fraction of columns where mx rel diff exceeds 10% of the shock value.
     let threshold = 0.10 * mx_at_shock.max(1e-30);
@@ -226,7 +277,10 @@ fn combustion_sod_residual_table() {
             hot_cols += 1;
         }
     }
-    println!("  columns with mx rel diff > 10% of shock value: {} / {}", hot_cols, nx);
+    println!(
+        "  columns with mx rel diff > 10% of shock value: {} / {}",
+        hot_cols, nx
+    );
 
     // regression bound: the measured mx residual at the shock column must not
     // grow beyond this ceiling. the bound matches the measured behavior
@@ -240,6 +294,9 @@ fn combustion_sod_residual_table() {
     assert!(
         mx_at_shock <= bound,
         "mx residual at shock column {} exceeded regression bound {} (col {} of {})",
-        mx_at_shock, bound, shock_col, nx
+        mx_at_shock,
+        bound,
+        shock_col,
+        nx
     );
 }

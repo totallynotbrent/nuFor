@@ -11,18 +11,16 @@ fn bin() -> &'static str {
 /// own. distro packaging splits the mpicc runtime out of the default
 /// search path, so the binary fails to start without this.
 fn mpi_lib_dir() -> Option<&'static str> {
-    for dir in [
+    [
         "/usr/lib64/openmpi/lib",
         "/usr/lib/x86_64-linux-gnu/openmpi/lib",
         "/usr/lib/openmpi/lib",
-    ] {
-        if Path::new(dir).join("libmpi_mpifh.so.40").exists()
+    ]
+    .into_iter()
+    .find(|dir| {
+        Path::new(dir).join("libmpi_mpifh.so.40").exists()
             || Path::new(dir).join("libmpi_mpifh.so").exists()
-        {
-            return Some(dir);
-        }
-    }
-    None
+    })
 }
 
 fn run(args: &[&str], cwd: &PathBuf) -> Output {

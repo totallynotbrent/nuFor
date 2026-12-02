@@ -11,8 +11,9 @@ use nufor_config::{
     Mesh, OutputFormat, Reconstruction,
 };
 use nufor_core::ffi_mpi::{
-    march_comb_2d_mpi, march_euler2d_mpi, march_park5_2d_mpi_body, march_rans2d_mpi,
-    march_viscous2d_mpi, mpi_bcast_state, mpi_launched, mpi_rank, mpi_shutdown,
+    march_comb_2d_mpi, march_euler2d_mpi, march_park5_2d_mpi_body, march_perfect2d_mpi,
+    march_perfect_rans2d_mpi, march_perfect_viscous2d_mpi, march_rans2d_mpi, march_viscous2d_mpi,
+    mpi_bcast_state, mpi_launched, mpi_rank, mpi_shutdown,
 };
 use nufor_core::{
     advance2d_axi_lts, advance2d_axi_rk2, advance2d_model_rk2, advance2d_model_visc_lts,
@@ -29,12 +30,14 @@ use nufor_core::{
 };
 use nufor_core::{model_from_config, park2t, ThermoModel};
 
+mod bench_threads;
 mod casework;
 mod ignite;
 mod mesh_io;
 mod progress;
 mod quasi1d;
 mod stlcut;
+mod termination;
 mod watch;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -65,6 +68,7 @@ fn main() {
         "export" => export(&args),
         "history" => history(&args),
         "benchmark" => benchmark(&args),
+        "bench-threads" => bench_threads::bench_threads(&args),
         "watch" => watch::watch(&args),
         "stl-cut" => stl_cut(&args),
         "help" | "-h" | "--help" => {
@@ -95,6 +99,7 @@ fn usage(prog: &str) {
          \x20 export    in.rst out.vtk|h5  write a vtk or hdf5 snapshot\n\
          \x20 history   N [file.csv]       run sod to t=0.2 and write a csv snapshot\n\
          \x20 benchmark N steps            time a fixed run\n\
+         \x20 bench-threads [opts]         time the planar lanes at 1..8 threads\n\
          \x20 watch    <case.toml> [port]  live case viewer (default 8061)\n\
          \x20 version                     print the version"
     );
@@ -1415,7 +1420,6 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
         }
     }
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if let Some(ms) = get_adhoc_max_steps() {
         ms
     } else if cfg.time.max_steps > 0 {
@@ -1468,7 +1472,14 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
         });
     }
     let mut prog = progress::Progress::new(path, "2d-axi");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         // the viscosity scale is computed BEFORE the mutable borrows: it
         // needs the state and the composition, and the march needs both
         // mutably.
@@ -1659,6 +1670,10 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
                 apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
             }
         }
+        // the residual is the change the step made to the conserved
+        // field, measured against the field the step started from and
+        // after the wall restore, so it covers everything the step wrote.
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped_axi {
@@ -1747,8 +1762,19 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
+        // the residual lines ride the summary only when the case asked
+        // for a residual, so an ordinary run's output stays as it was.
+        let residual_lines = if term.wanted() {
+            format!(
+                "\nfinal residual: {:.3e}\nconverged: {}",
+                term.residual(),
+                term.converged()
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "case {} ({})\nthink: axisymmetric, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s{}",
+            "case {} ({})\nthink: axisymmetric, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s{}{}",
             cfg.metadata.name,
             path,
             g.nx,
@@ -1756,6 +1782,7 @@ fn run_case_axi(cfg: &CaseConfig, path: &str) -> i32 {
             steps,
             t,
             t0.elapsed().as_secs_f64(),
+            residual_lines,
             tank_slot
                 .as_ref()
                 .map(|tk| format!(
@@ -1825,7 +1852,6 @@ fn march_msh_uniform(
     model: ThermoModel,
 ) -> i32 {
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -1836,7 +1862,14 @@ fn march_msh_uniform(
     let (mut t, mut steps) = (0.0, 0usize);
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "2d-msh");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(st);
         let stepped = match cfg.numerics.reconstruction {
             Reconstruction::Muscl => advance_ugrid_recon(st, &ug, gamma, cfl, model, true),
             Reconstruction::FirstOrder => advance_ugrid_recon(st, &ug, gamma, cfl, model, false),
@@ -1850,6 +1883,7 @@ fn march_msh_uniform(
             }
         };
         t += dt_last;
+        term.measure(st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             p.tick(
@@ -1882,15 +1916,27 @@ fn march_msh_uniform(
                 println!("state dump: {rpath}");
             }
         }
+        // the residual lines ride the summary only when the case asked
+        // for a residual.
+        let residual_lines = if term.wanted() {
+            format!(
+                "\nfinal residual: {:.3e}\nconverged: {}",
+                term.residual(),
+                term.converged()
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.5}\nwall: {:.3}s",
+            "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.5}\nwall: {:.3}s{}",
             cfg.metadata.name,
             path,
             nc,
             ug.face_left.len(),
             steps,
             t,
-            t0.elapsed().as_secs_f64()
+            t0.elapsed().as_secs_f64(),
+            residual_lines
         );
         0
     } else {
@@ -1961,7 +2007,6 @@ fn run_case_axi_curv(cfg: &CaseConfig, path: &str) -> i32 {
         p: p0,
     };
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -1972,7 +2017,14 @@ fn run_case_axi_curv(cfg: &CaseConfig, path: &str) -> i32 {
     let mut steps = 0usize;
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "2d-ogrid");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         let stepped_curv = advance2d_axi_curv(&mut st, &g, model, cfl, fs);
         match stepped_curv {
             Ok((dt, _)) => t += dt,
@@ -1982,6 +2034,7 @@ fn run_case_axi_curv(cfg: &CaseConfig, path: &str) -> i32 {
                 break;
             }
         }
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped_curv {
@@ -2007,15 +2060,27 @@ fn run_case_axi_curv(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
+        // the residual lines ride the summary only when the case asked
+        // for a residual.
+        let residual_lines = if term.wanted() {
+            format!(
+                "\nfinal residual: {:.3e}\nconverged: {}",
+                term.residual(),
+                term.converged()
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "case {} ({})\nthink: axisymmetric o-grid, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+            "case {} ({})\nthink: axisymmetric o-grid, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s{}",
             cfg.metadata.name,
             path,
             g.nx,
             g.ny,
             steps,
             t,
-            t0.elapsed().as_secs_f64()
+            t0.elapsed().as_secs_f64(),
+            residual_lines
         );
         let dir = case_dir(path);
         let dst = dir.join(format!("{}.vtk", cfg.metadata.name));
@@ -2216,8 +2281,8 @@ fn progress_readout(
         nufor_config::InitialCondition::Quasi1d { p0, t0 } => p0 / (cfg.physics.gas_constant * t0),
     };
     let mut residual = 0.0f64;
-    for k in 0..n {
-        residual = residual.max((st.rho[k] - rho_ref).abs());
+    for rho in st.rho.iter().take(n) {
+        residual = residual.max((*rho - rho_ref).abs());
     }
     // peak temperature through the same closure the field render uses
     let t_max: Option<f64> = match (species, combustion) {
@@ -2792,8 +2857,17 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
             }
         }
     }
+    // the mpi planar branch: the fortran core marches the euler lane over
+    // the rank slabs. the eqair lane uses the eqair kernel; the plain
+    // perfect-gas lane uses its own kernel (nuforpg2d), never the eqair
+    // one. the perfect-gas laminar viscous lane has its own port too;
+    // the perfect-gas sa lane stays on the serial rust march until its
+    // fortran port lands.
+    let mpi_euler_lane = matches!(model, ThermoModel::EqAir { .. })
+        || (matches!(model, ThermoModel::Perfect { .. })
+            && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam || rans_sa));
     if mpi_launched()
-        && matches!(model, ThermoModel::EqAir { .. })
+        && mpi_euler_lane
         && (cfg.physics.mu.map_or(true, |m| m == 0.0) || visc_lam || rans_sa)
     {
         let is_root = mpi_rank().unwrap_or(0) == 0;
@@ -2818,40 +2892,109 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
         let mu0 = cfg.physics.mu.filter(|m| *m > 0.0);
         let pr = cfg.physics.pr;
         let tw = cfg.physics.wall_temperature.unwrap_or(0.0);
-        while t < t_end && steps < max_steps {
+        // the stop conditions the case asked for: the stop time, the step
+        // cap, and the residual target. every rank holds the same full
+        // state after the broadcast, so the residual and the stop
+        // decision are the same on every rank.
+        let mut term = termination::Termination2d::from_case(cfg, max_steps);
+        loop {
+            if !term.keep_going(t, steps) {
+                break;
+            }
+            term.snapshot(&st);
             let pr_t = turb.as_ref().map_or(0.9, |tb| tb.params.pr_t);
             let r = match (&mu0, &turb) {
-                (Some(m), Some(tb)) => march_rans2d_mpi(
-                    &st,
-                    tb,
-                    &g,
-                    model,
-                    &bc,
-                    cfl,
-                    1,
-                    &solid_mask,
-                    *m,
-                    pr,
-                    pr_t,
-                    tw,
-                ),
-                (Some(m), None) => march_viscous2d_mpi(
-                    &st,
-                    &g,
-                    model,
-                    &bc,
-                    cfl,
-                    f64::INFINITY,
-                    1,
-                    &solid_mask,
-                    *m,
-                    pr,
-                    tw,
-                )
-                .map(|r| (r, None)),
+                (Some(m), Some(tb)) => match model {
+                    // the perfect-gas lane has its own coupled sa kernel;
+                    // the eqair lane uses the eqair one.
+                    ThermoModel::Perfect { .. } => march_perfect_rans2d_mpi(
+                        &st,
+                        tb,
+                        &g,
+                        model,
+                        &bc,
+                        cfl,
+                        1,
+                        &solid_mask,
+                        *m,
+                        pr,
+                        pr_t,
+                        tw,
+                    ),
+                    _ => march_rans2d_mpi(
+                        &st,
+                        tb,
+                        &g,
+                        model,
+                        &bc,
+                        cfl,
+                        1,
+                        &solid_mask,
+                        *m,
+                        pr,
+                        pr_t,
+                        tw,
+                    ),
+                },
+                (Some(m), None) => {
+                    // the perfect-gas viscous lane has its own fortran
+                    // kernel; the eqair lane uses the eqair one.
+                    let r = match model {
+                        ThermoModel::Perfect { .. } => march_perfect_viscous2d_mpi(
+                            &st,
+                            &g,
+                            model,
+                            &bc,
+                            cfl,
+                            f64::INFINITY,
+                            1,
+                            &solid_mask,
+                            *m,
+                            pr,
+                            tw,
+                        ),
+                        _ => march_viscous2d_mpi(
+                            &st,
+                            &g,
+                            model,
+                            &bc,
+                            cfl,
+                            f64::INFINITY,
+                            1,
+                            &solid_mask,
+                            *m,
+                            pr,
+                            tw,
+                        ),
+                    };
+                    r.map(|r| (r, None))
+                }
                 (None, _) => {
-                    march_euler2d_mpi(&st, &g, model, &bc, cfl, f64::INFINITY, 1, &solid_mask)
-                        .map(|r| (r, None))
+                    // the perfect-gas lane runs its own fortran kernel
+                    // (nuforpg2d); the eqair lane runs the eqair one.
+                    let r = match model {
+                        ThermoModel::Perfect { .. } => march_perfect2d_mpi(
+                            &st,
+                            &g,
+                            model,
+                            &bc,
+                            cfl,
+                            f64::INFINITY,
+                            1,
+                            &solid_mask,
+                        ),
+                        _ => march_euler2d_mpi(
+                            &st,
+                            &g,
+                            model,
+                            &bc,
+                            cfl,
+                            f64::INFINITY,
+                            1,
+                            &solid_mask,
+                        ),
+                    };
+                    r.map(|r| (r, None))
                 }
             };
             if let Some(nt) = r.as_ref().ok().and_then(|(_, nt)| nt.clone()) {
@@ -2888,11 +3031,33 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
                 }
             }
             if let Some((dist, normal)) = &body {
-                apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
+                // the solid fill has to match the serial lane's: the eqair
+                // closure reads the scalar inert reference as a cold dense
+                // slug, so a solid cell holding that reference is a rho=1
+                // blob inside a rho=0.01 flow and the band stencil reads
+                // it. the serial lane fills the solid with the freestream
+                // for the same reason.
+                if let Some((rho_fs, p_fs, _u_fs)) = fs_ref {
+                    apply_solid_ref(
+                        &mut st,
+                        &g,
+                        dist.as_ref(),
+                        normal.as_ref(),
+                        gamma,
+                        Some((rho_fs, p_fs)),
+                        visc_no_slip,
+                    );
+                } else {
+                    apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
+                }
             }
             // refresh every rank's full state from rank 0 so the next chunk
             // carves identical slabs (and band projection lands everywhere)
             let _ = mpi_bcast_state(&mut st);
+            // the residual is the change the step made to the conserved
+            // field. every rank now holds the same full state, so the
+            // residual and the stop decision are the same on every rank.
+            term.measure(&st);
             steps += 1;
             if let Some(p) = prog.as_mut() {
                 p.tick(
@@ -2919,9 +3084,20 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
+        // the residual lines ride the summary only when the case asked
+        // for a residual.
+        let residual_lines = if term.wanted() {
+            format!(
+                "\nfinal residual: {:.3e}\nconverged: {}",
+                term.residual(),
+                term.converged()
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "case {} ({}) [mpi]\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name, path, g.nx, g.ny, steps, t, wall
+            "case {} ({}) [mpi]\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s{}",
+            cfg.metadata.name, path, g.nx, g.ny, steps, t, wall, residual_lines
         );
         eprintln!(
             "dbg: rank0 state rho [{:.6},{:.6}] e [{:.6e},{:.6e}] steps={steps} t={t:.6e}",
@@ -3098,7 +3274,19 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
     let mut steps = 0usize;
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "2d");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target. the target was the one the 2d lanes
+    // ignored, so a case that set it ran to its cap and said nothing
+    // about the convergence it never checked.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        // the pre-step state: the residual is the change the step made,
+        // so it has to be measured against the field the step started
+        // from.
+        term.snapshot(&st);
         let stepped = if let Some(sp) = combustion_state.as_mut() {
             let mu_case = cfg.physics.mu.unwrap_or(0.0);
             if mu_case > 0.0 {
@@ -3286,6 +3474,12 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
                 .map_err(|e| eprintln!("park2t substep error: {e}"))
                 .ok();
         }
+        // the residual is the change the step made to the conserved
+        // field, measured against the field the step started from. it
+        // is measured after the solid fill and the park2t substep, so
+        // it covers everything the step wrote rather than the
+        // inviscid stage alone.
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped {
@@ -3381,10 +3575,28 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
             p.finish(true, steps as u64, t);
         }
         let wall = t0.elapsed().as_secs_f64();
-        println!(
-            "case {} ({})\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name, path, g.nx, g.ny, steps, t, wall
-        );
+        // the residual and the convergence verdict ride the summary
+        // when the case asked for them: a case that sets a residual
+        // target wants to know whether the march met it.
+        if term.wanted() {
+            println!(
+                "case {} ({})\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nfinal residual: {:.3e}\nconverged: {}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                steps,
+                t,
+                term.residual(),
+                term.converged(),
+                wall
+            );
+        } else {
+            println!(
+                "case {} ({})\nthink: 2d, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+                cfg.metadata.name, path, g.nx, g.ny, steps, t, wall
+            );
+        }
         let rc = write_case_vtk2d_model(
             path,
             &cfg.metadata.name,
@@ -3444,11 +3656,17 @@ fn run_case_2d(cfg: &CaseConfig, path: &str) -> i32 {
                 eprintln!("restart write error: {e}");
             }
         }
+        // under mpirun rank 0 still holds an open mpi session on this
+        // path: the non-root ranks finalized above, so rank 0 has to
+        // finalize too or mpirun reports abnormal termination and exits
+        // nonzero even though every rank's work succeeded.
+        mpi_shutdown();
         rc
     } else {
         if let Some(p) = prog.as_mut() {
             p.finish(false, steps as u64, t);
         }
+        mpi_shutdown();
         1
     }
 }
@@ -4067,7 +4285,10 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
     // bodied. run_case_2d builds the turb state and solid mask from the
     // case config and routes it through march_rans2d_mpi under mpirun;
     // the body band is wall-treated at every rank count via solid_mask.
-    if mpi_launched() && matches!(model, ThermoModel::EqAir { .. }) {
+    if mpi_launched()
+        && (matches!(model, ThermoModel::EqAir { .. })
+            || matches!(model, ThermoModel::Perfect { .. }))
+    {
         return run_case_2d(cfg, path);
     }
     let g = match build_2d_mesh_in(&cfg.mesh, Some(&case_dir(path))) {
@@ -4115,6 +4336,14 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
         .turbulence
         .expect("validated: physics.turbulence present");
     let n = g.nx * g.ny;
+    // the immersed body: the solid cells carry the inert reference and
+    // the march sees the body's signed distance as its wall closure.
+    // without this the serial lane marched straight through the body
+    // while the mpi lane sealed it, and the two disagreed.
+    let body = case_body_fns(&cfg.body);
+    if let Some((dist, normal)) = &body {
+        apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
+    }
     // the profile inflow, built once and shared by any profile side.
     let profile: Option<nufor_core::InflowProfile> = match &cfg.boundaries.inflow_profile {
         Some(InflowProfileSpec::Blasius { leading_edge }) => {
@@ -4236,7 +4465,6 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
         },
     };
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -4250,7 +4478,14 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
     // local time stepping trades time accuracy for convergence speed: the
     // wall-clock budget goes to sweeps toward the steady state.
     let lts = cfg.numerics.local_time_stepping;
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         let stepped = if lts {
             match advance2d_sa_lts(&mut st, &mut turb, &g, gamma, cfl, true, &bc) {
                 Ok(dt) => {
@@ -4280,7 +4515,8 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
                 110.4,
                 cfg.physics.wall_temperature.unwrap_or(0.0),
                 cfg.numerics.threads.max(1),
-                None,
+                body.as_ref()
+                    .map(|(dist, _)| &**dist as &dyn Fn(f64, f64) -> f64),
             ) {
                 Ok(dt) => {
                     t += dt;
@@ -4296,7 +4532,17 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
         if !stepped {
             break;
         }
+        // the residual is measured after the band projection, so it
+        // covers everything the step wrote.
+        term.measure(&st);
         steps += 1;
+        // the band projection runs after every step, so the solid cells and
+        // the first fluid row carry the wall closure into the next step.
+        // the mpi lane re-projects between its single-step chunks, and the
+        // serial lane has to do the same or the two drift apart.
+        if let Some((dist, normal)) = &body {
+            apply_solid_fn(&mut st, &g, dist.as_ref(), normal.as_ref(), gamma);
+        }
         if let Some(p) = prog.as_mut() {
             p.tick(steps as u64, t, 0.0, &st, progress::SampleExtra::default());
         }
@@ -4305,16 +4551,31 @@ fn run_case_2d_sa(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
-        println!(
-            "case {} ({})\nthink: rans 2d sa, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name,
-            path,
-            g.nx,
-            g.ny,
-            steps,
-            t,
-            t0.elapsed().as_secs_f64()
-        );
+        if term.wanted() {
+            println!(
+                "case {} ({})\nthink: rans 2d sa, {}x{}\nsteps: {}\ntime: {:.4}\nfinal residual: {:.3e}\nconverged: {}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                steps,
+                t,
+                term.residual(),
+                term.converged(),
+                t0.elapsed().as_secs_f64()
+            );
+        } else {
+            println!(
+                "case {} ({})\nthink: rans 2d sa, {}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                steps,
+                t,
+                t0.elapsed().as_secs_f64()
+            );
+        }
         // report skin friction along the solid walls: tau_w = mu du/dy at the
         // first cell off the wall, cf = 2 tau_w / (rho_inf u_inf^2).
         let report_cf = |label: &str, wall_low: bool| {
@@ -4495,7 +4756,6 @@ fn run_case_2d_msh(cfg: &CaseConfig, path: &str, msh_path: &str) -> i32 {
         .unwrap();
     let mut st = ConservedState2d { rho, mx, my, e };
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -4505,7 +4765,14 @@ fn run_case_2d_msh(cfg: &CaseConfig, path: &str, msh_path: &str) -> i32 {
     let (mut t, mut steps) = (0.0, 0usize);
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "2d-msh");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination2d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         let stepped_msh = match cfg.numerics.reconstruction {
             Reconstruction::Muscl => advance_ugrid_recon(&mut st, &ug, gamma, cfl, model, true),
             Reconstruction::FirstOrder => advance_ugrid(&mut st, &ug, gamma, cfl, model),
@@ -4518,6 +4785,7 @@ fn run_case_2d_msh(cfg: &CaseConfig, path: &str, msh_path: &str) -> i32 {
                 break;
             }
         }
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped_msh {
@@ -4537,16 +4805,31 @@ fn run_case_2d_msh(cfg: &CaseConfig, path: &str, msh_path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
-        println!(
-            "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name,
-            path,
-            nc,
-            ug.face_left.len(),
-            steps,
-            t,
-            t0.elapsed().as_secs_f64()
-        );
+        if term.wanted() {
+            println!(
+                "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.4}\nfinal residual: {:.3e}\nconverged: {}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                nc,
+                ug.face_left.len(),
+                steps,
+                t,
+                term.residual(),
+                term.converged(),
+                t0.elapsed().as_secs_f64()
+            );
+        } else {
+            println!(
+                "case {} ({})\nmesh: {} cells ({} faces)\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                nc,
+                ug.face_left.len(),
+                steps,
+                t,
+                t0.elapsed().as_secs_f64()
+            );
+        }
         0
     } else {
         if let Some(p) = prog.as_mut() {
@@ -4575,7 +4858,6 @@ fn run_case_3d(cfg: &CaseConfig, path: &str) -> i32 {
         }
     };
     let cfl = cfg.numerics.cfl;
-    let t_end = cfg.time.final_time;
     let max_steps = if cfg.time.max_steps > 0 {
         cfg.time.max_steps as usize
     } else {
@@ -4586,7 +4868,14 @@ fn run_case_3d(cfg: &CaseConfig, path: &str) -> i32 {
     let mut steps = 0usize;
     let mut ok = true;
     let mut prog = progress::Progress::new(path, "3d");
-    while t < t_end && steps < max_steps {
+    // the stop conditions the case asked for: the stop time, the step
+    // cap, and the residual target.
+    let mut term = termination::Termination3d::from_case(cfg, max_steps);
+    loop {
+        if !term.keep_going(t, steps) {
+            break;
+        }
+        term.snapshot(&st);
         let stepped_3d = advance3d_rk2(&mut st, &g, gamma, cfl, true);
         match stepped_3d {
             Ok((dt, _)) => t += dt,
@@ -4596,6 +4885,7 @@ fn run_case_3d(cfg: &CaseConfig, path: &str) -> i32 {
                 break;
             }
         }
+        term.measure(&st);
         steps += 1;
         if let Some(p) = prog.as_mut() {
             let dt_last = match stepped_3d {
@@ -4615,17 +4905,33 @@ fn run_case_3d(cfg: &CaseConfig, path: &str) -> i32 {
         if let Some(p) = prog.as_mut() {
             p.finish(true, steps as u64, t);
         }
-        println!(
-            "case {} ({})\nthink: 3d blast, {}x{}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
-            cfg.metadata.name,
-            path,
-            g.nx,
-            g.ny,
-            g.nz,
-            steps,
-            t,
-            t0.elapsed().as_secs_f64()
-        );
+        if term.wanted() {
+            println!(
+                "case {} ({})\nthink: 3d blast, {}x{}x{}\nsteps: {}\ntime: {:.4}\nfinal residual: {:.3e}\nconverged: {}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                g.nz,
+                steps,
+                t,
+                term.residual(),
+                term.converged(),
+                t0.elapsed().as_secs_f64()
+            );
+        } else {
+            println!(
+                "case {} ({})\nthink: 3d blast, {}x{}x{}\nsteps: {}\ntime: {:.4}\nwall: {:.3}s",
+                cfg.metadata.name,
+                path,
+                g.nx,
+                g.ny,
+                g.nz,
+                steps,
+                t,
+                t0.elapsed().as_secs_f64()
+            );
+        }
         write_case_vtk3d(path, &cfg.metadata.name, &g, &st, gamma)
     } else {
         if let Some(p) = prog.as_mut() {

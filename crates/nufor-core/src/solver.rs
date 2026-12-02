@@ -234,12 +234,25 @@ pub fn check_physical(state: &ConservedState, gamma: f64) -> PhysicalCheck {
 }
 
 /// run an explicit solve until the residual drops to tol, t_end elapses, or max_steps is used up.
+///
+/// a `t_end` of zero or less means the case set no stop time, and a
+/// `tol` of zero or less means it set no residual target. that matches
+/// the case schema, whose `final_time` default of zero means "unset"
+/// and whose validator accepts a case that carries only a step cap or
+/// only a residual target.
 pub fn euler_solve(state: &mut ConservedState, cfg: &EulerConfig) -> Result<EulerResult, Error> {
     let mut log: Vec<EulerLog> = Vec::new();
     let mut time = 0.0;
     let mut residual = f64::INFINITY;
     let mut reason = TerminationReason::MaxSteps;
-    while log.len() < cfg.max_steps && time < cfg.t_end && residual > cfg.tol {
+    // a non-positive limit is a limit the case did not set.
+    let stop_time = if cfg.t_end > 0.0 {
+        cfg.t_end
+    } else {
+        f64::INFINITY
+    };
+    let target = if cfg.tol > 0.0 { cfg.tol } else { 0.0 };
+    while log.len() < cfg.max_steps && time < stop_time && residual > target {
         let (dt, r) = advance(state, cfg.gamma, cfg.cfl, cfg.dx, cfg.left, cfg.right)?;
         let chk = check_physical(state, cfg.gamma);
         if !chk.ok {
@@ -255,9 +268,9 @@ pub fn euler_solve(state: &mut ConservedState, cfg: &EulerConfig) -> Result<Eule
             dt,
             residual: r,
         });
-        if residual <= cfg.tol {
+        if target > 0.0 && residual <= target {
             reason = TerminationReason::Converged;
-        } else if time >= cfg.t_end {
+        } else if time >= stop_time {
             reason = TerminationReason::TimeEnd;
         }
     }

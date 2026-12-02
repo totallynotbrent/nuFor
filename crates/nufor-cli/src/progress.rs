@@ -209,9 +209,9 @@ impl Progress {
                 p_max
             }
         };
-        for i in 0..n {
-            rho_min = rho_min.min(st.rho[i]);
-            rho_max = rho_max.max(st.rho[i]);
+        for rho in st.rho.iter().take(n) {
+            rho_min = rho_min.min(*rho);
+            rho_max = rho_max.max(*rho);
         }
         let wall = self.t0.elapsed().as_secs_f64();
         self.samples.push(Sample {

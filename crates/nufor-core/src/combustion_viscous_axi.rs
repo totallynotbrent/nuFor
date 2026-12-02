@@ -1683,8 +1683,8 @@ mod tests {
                 let k = j * nx + i;
                 let frac = i as f64 / (nx - 1) as f64;
                 let swing = 0.04 * (std::f64::consts::TAU * frac).sin();
-                for s in 0..ct::NS {
-                    sp.y[s][k] += swing * if s % 2 == 0 { 1.0 } else { -1.0 } / ct::NS as f64;
+                for (s, y) in sp.y.iter_mut().enumerate() {
+                    y[k] += swing * if s % 2 == 0 { 1.0 } else { -1.0 } / ct::NS as f64;
                 }
             }
         }

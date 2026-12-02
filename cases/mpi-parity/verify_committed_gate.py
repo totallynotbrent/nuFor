@@ -65,6 +65,10 @@ def verdict_problems(artifact):
         "twot_march_left_the_conserved_planes_alone_at_np",
         "twot_plane_actually_moved_at_np",
         "restart2t_reproduces_the_uninterrupted_march_at_np",
+        "twot_reservoir_matches_the_serial_oracle_at_np",
+        "twot_reservoir_actually_moves_the_edge_at_np",
+        "pg2t_reservoir_matches_the_serial_oracle_at_np",
+        "pg2t_reservoir_actually_moves_the_edge_at_np",
     )
     for prefix in expected_prefixes:
         hits = [k for k in checks if k.startswith(prefix)]
